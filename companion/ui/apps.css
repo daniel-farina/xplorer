@@ -43,9 +43,46 @@ html.grok-build body.apps-page {
 .apps-create {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 18px;
+  gap: 14px;
+  margin-bottom: 24px;
+  max-width: 720px;
 }
+
+.apps-create-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm), var(--highlight-inset);
+}
+
+.apps-create-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.apps-import-details {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 12px 16px;
+}
+
+.apps-import-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--text-secondary);
+  list-style: none;
+}
+.apps-import-details summary::-webkit-details-marker { display: none; }
+.apps-import-details summary:hover { color: var(--text); }
+.apps-import-details[open] summary { margin-bottom: 12px; color: var(--text); }
+.apps-import-details .apps-import { margin-bottom: 0; }
 
 .apps-create textarea,
 .apps-create-row input[type="text"],

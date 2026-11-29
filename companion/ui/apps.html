@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Grok Apps — Xplor</title>
+  <title>Apps — Xplor</title>
   <link rel="icon" type="image/svg+xml" href="/grok-icon.svg">
   <link rel="stylesheet" href="/theme.css">
   <script>document.documentElement.setAttribute('data-theme',matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');</script>
@@ -18,23 +18,29 @@
       <div class="apps-hero-row">
         <div>
           <h1 id="apps-title">Apps</h1>
-          <p id="apps-subtitle">Build, import, and manage apps with Grok Build agents. Each app lives in its own folder with a dedicated conversation.</p>
+          <p id="apps-subtitle">Build, run, and iterate on local web apps with Grok Build. Each app lives in its own folder with a dedicated conversation.</p>
         </div>
-        <button type="button" class="apps-btn primary" id="new-app-btn">Create new app</button>
+        <button type="button" class="apps-btn primary" id="new-app-btn">+ Create new app</button>
         <button type="button" class="apps-btn" id="back-to-gallery-btn">← Back to gallery</button>
       </div>
     </section>
     <section class="apps-create" id="apps-create-panel">
-      <textarea id="create-prompt" placeholder="Describe an app to build or changes to make…"></textarea>
-      <div class="apps-create-row">
-        <input id="create-name" type="text" placeholder="App name (optional)">
-        <button type="button" class="apps-btn primary" id="create-btn">Create app</button>
+      <div class="apps-create-card">
+        <label class="apps-create-label" for="create-prompt">Describe what you want to build</label>
+        <textarea id="create-prompt" placeholder="e.g. A Pomodoro focus timer with keyboard shortcuts, ambient sound toggle, and daily session stats…"></textarea>
+        <div class="apps-create-row">
+          <input id="create-name" type="text" placeholder="App name (optional)">
+          <button type="button" class="apps-btn primary" id="create-btn">Build with Grok</button>
+        </div>
       </div>
-      <section class="apps-import">
-        <input id="import-path" type="text" placeholder="Import existing app folder path…">
-        <input id="import-name" type="text" placeholder="Display name (optional)">
-        <button type="button" class="apps-btn" id="import-btn">Import</button>
-      </section>
+      <details class="apps-import-details">
+        <summary>Or import an existing local app folder</summary>
+        <section class="apps-import">
+          <input id="import-path" type="text" placeholder="/path/to/app-folder">
+          <input id="import-name" type="text" placeholder="Display name (optional)">
+          <button type="button" class="apps-btn" id="import-btn">Import folder</button>
+        </section>
+      </details>
     </section>
     <div id="apps-gallery-panel">
       <div id="apps-filter-bar" class="apps-filter-bar">

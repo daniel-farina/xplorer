@@ -55,8 +55,10 @@
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "chrome/browser/agent_gateway/agent_gateway.h"
 #include "chrome/browser/agent_gateway/app_store.h"
 #include "chrome/browser/agent_gateway/browser_api.h"
+#include "chrome/browser/agent_gateway/cli_providers.h"
 #include "chrome/browser/agent_gateway/focus_arbiter.h"
 #include "chrome/browser/agent_gateway/scheduler.h"
 #include "chrome/browser/agent_gateway/update_checker.h"
@@ -743,6 +745,8 @@ std::string ScheduledBrowserRules(const std::string& job_id,
 }
 
 std::string ModelDisplayName(const std::string& model) {
+  if (cli_providers::IsCliModel(model))
+    return cli_providers::DisplayNameForModel(model);
   if (model == "claude-opus-5")
     return "Claude Opus 5";
   if (model == "claude-sonnet-5")
@@ -2990,6 +2994,392 @@ void PumpGrokStream(net::HttpServer* server,
       base::BindOnce(&EndNdjsonStream, server, connection_id));
 }
 
+// Formats a concise prompt for a local CLI provider. When the CLI does not yet
+// have a native session resume ID (or doesn't support session resume), include
+// recent prior turns from the conversation plus the active rules/page context
+// so multi-turn chats stay coherent across any local CLI.
+std::string BuildCliConversationPrompt(const std::string& conv_id,
+                                       const std::string& message,
+                                       const std::string& rules,
+                                       const std::string& page_context,
+                                       bool has_native_session) {
+  std::string out;
+  if (!has_native_session && !rules.empty()) {
+    out += "[System instructions]\n" + rules + "\n\n";
+  }
+  if (!page_context.empty()) {
+    out += "[Current browser tab]\n" + page_context + "\n\n";
+  }
+  if (!has_native_session && !conv_id.empty()) {
+    base::DictValue data = LoadSessions();
+    if (base::ListValue* convs = data.FindList("conversations")) {
+      for (const base::Value& v : *convs) {
+        if (!v.is_dict())
+          continue;
+        const std::string* cid = v.GetDict().FindString("id");
+        if (!cid || *cid != conv_id)
+          continue;
+        const base::ListValue* msgs = v.GetDict().FindList("messages");
+        if (msgs && msgs->size() > 1) {
+          // Include up to the last 8 prior messages (excluding the latest user
+          // message which we append below).
+          const size_t total = msgs->size() - 1;
+          const size_t start = total > 8 ? total - 8 : 0;
+          std::string history;
+          for (size_t i = start; i < total; ++i) {
+            if (!(*msgs)[i].is_dict())
+              continue;
+            const std::string* role = (*msgs)[i].GetDict().FindString("role");
+            const std::string* content =
+                (*msgs)[i].GetDict().FindString("content");
+            if (!role || !content || content->empty())
+              continue;
+            if (*role != "user" && *role != "assistant")
+              continue;
+            std::string snippet =
+                content->size() > 1500 ? content->substr(0, 1500) + "…"
+                                       : *content;
+            history += (*role == "user" ? "User: " : "Assistant: ") + snippet +
+                       "\n";
+          }
+          if (!history.empty()) {
+            out += "[Previous conversation]\n" + history + "\n";
+          }
+        }
+        break;
+      }
+    }
+  }
+  if (out.empty())
+    return message;
+  out += "[User]\n" + message;
+  return out;
+}
+
+void PumpCliProviderStream(
+    net::HttpServer* server,
+    scoped_refptr<base::SingleThreadTaskRunner> io_task_runner,
+    int connection_id,
+    std::string conv_id,
+    std::string app_id,
+    std::string message,
+    std::string session_id,
+    std::string model,
+    std::string rules,
+    std::string page_context,
+    base::FilePath cwd,
+    GrokStreamKind kind) {
+  const std::string log_source =
+      kind == GrokStreamKind::kAppBuild ? "build" : "chat";
+  const std::string provider_id = cli_providers::CliIdFromModel(model);
+  std::optional<cli_providers::CliProvider> provider =
+      cli_providers::FindProvider(provider_id);
+
+  auto fail_early = [&](const std::string& err_msg) {
+    RecordGatewayLog("error", log_source, app_id, "cli_launch_fail", err_msg,
+                     -1, provider_id);
+    if (!app_id.empty()) {
+      OnAppBuildStreamFinished(app_id, conv_id, /*exit_code=*/-1, std::string(),
+                               std::string(), err_msg);
+    }
+    io_task_runner->PostTask(
+        FROM_HERE,
+        base::BindOnce(&SendStreamError, server, connection_id, err_msg));
+  };
+
+  if (!provider) {
+    fail_early("Local CLI provider \"" + provider_id +
+               "\" is not configured. Open Settings -> AI Providers.");
+    return;
+  }
+  if (!provider->enabled) {
+    fail_early(provider->name +
+               " is disabled. Enable it in Settings -> AI Providers.");
+    return;
+  }
+
+  int gateway_port = 0;
+  std::string gateway_token;
+  if (AgentGateway* gw = AgentGateway::GetInstance()) {
+    gateway_port = gw->port();
+    gateway_token = gw->token();
+  }
+  const std::string agent_id =
+      !conv_id.empty() ? ("chat:" + conv_id) : ("cli:" + provider->id);
+
+  base::FilePath mcp_config_path = cli_providers::WriteEphemeralMcpConfig(
+      CompanionUiDir(), gateway_port, gateway_token, agent_id, provider->name);
+
+  const bool supports_resume =
+      provider->builtin &&
+      (provider->id == "claude" || provider->id == "agy" ||
+       provider->id == "grok" || provider->id == "gemini");
+  const std::string effective_sid = supports_resume ? session_id : std::string();
+  const std::string prompt = BuildCliConversationPrompt(
+      conv_id, message, rules, page_context, !effective_sid.empty());
+
+  base::CommandLine cmd(base::CommandLine::NO_PROGRAM);
+  std::map<std::string, std::string> child_env;
+  std::string build_error;
+  if (!cli_providers::BuildProviderCommand(
+          *provider, prompt, effective_sid, cwd, mcp_config_path, gateway_port,
+          gateway_token, agent_id, &cmd, &child_env, &build_error)) {
+    if (!mcp_config_path.empty())
+      base::DeleteFile(mcp_config_path);
+    fail_early(build_error);
+    return;
+  }
+
+  base::FilePath stderr_path;
+  base::File stderr_file;
+  if (base::CreateTemporaryFile(&stderr_path)) {
+    stderr_file.Initialize(stderr_path,
+                           base::File::FLAG_OPEN | base::File::FLAG_WRITE);
+  }
+  base::Process process;
+
+#if BUILDFLAG(IS_WIN)
+  SECURITY_ATTRIBUTES sa = {};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE stdout_read = nullptr;
+  HANDLE stdout_write = nullptr;
+  if (!::CreatePipe(&stdout_read, &stdout_write, &sa, 0)) {
+    if (!mcp_config_path.empty())
+      base::DeleteFile(mcp_config_path);
+    if (!stderr_path.empty())
+      base::DeleteFile(stderr_path);
+    fail_early("failed to create pipe");
+    return;
+  }
+  ::SetHandleInformation(stdout_read, HANDLE_FLAG_INHERIT, 0);
+  base::win::ScopedHandle read_handle(stdout_read);
+
+  base::LaunchOptions options;
+  options.environment = ToEnvironmentMap(child_env);
+  options.start_hidden = true;
+  if (!cwd.empty())
+    options.current_directory = cwd;
+  base::win::ScopedHandle nul_in(
+      ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    &sa, OPEN_EXISTING, 0, nullptr));
+  if (nul_in.is_valid()) {
+    options.stdin_handle = nul_in.Get();
+    options.handles_to_inherit.push_back(nul_in.Get());
+  }
+  options.stdout_handle = stdout_write;
+  options.handles_to_inherit.push_back(stdout_write);
+  base::win::ScopedHandle nul_err;
+  if (stderr_file.IsValid()) {
+    ::SetHandleInformation(stderr_file.GetPlatformFile(), HANDLE_FLAG_INHERIT,
+                           HANDLE_FLAG_INHERIT);
+    options.stderr_handle = stderr_file.GetPlatformFile();
+    options.handles_to_inherit.push_back(stderr_file.GetPlatformFile());
+  } else {
+    nul_err.Set(::CreateFileW(L"NUL", GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                              OPEN_EXISTING, 0, nullptr));
+    if (nul_err.is_valid()) {
+      options.stderr_handle = nul_err.Get();
+      options.handles_to_inherit.push_back(nul_err.Get());
+    }
+  }
+  process = base::LaunchProcess(MaybeWrapForWindowsShell(cmd), options);
+  ::CloseHandle(stdout_write);
+  stderr_file.Close();
+#else
+  int pipe_fds[2];
+  if (pipe(pipe_fds) != 0) {
+    if (!mcp_config_path.empty())
+      base::DeleteFile(mcp_config_path);
+    if (!stderr_path.empty())
+      base::DeleteFile(stderr_path);
+    fail_early("failed to create pipe");
+    return;
+  }
+  const int devnull = open("/dev/null", O_RDONLY);
+  base::LaunchOptions options;
+  options.environment = ToEnvironmentMap(child_env);
+  if (!cwd.empty())
+    options.current_directory = cwd;
+  options.fds_to_remap.emplace_back(pipe_fds[1], STDOUT_FILENO);
+  if (devnull >= 0)
+    options.fds_to_remap.emplace_back(devnull, STDIN_FILENO);
+  if (stderr_file.IsValid()) {
+    options.fds_to_remap.emplace_back(stderr_file.GetPlatformFile(),
+                                      STDERR_FILENO);
+  }
+  process = base::LaunchProcess(cmd, options);
+  close(pipe_fds[1]);
+  if (devnull >= 0)
+    close(devnull);
+  stderr_file.Close();
+  base::File read_file(pipe_fds[0]);
+#endif
+
+  if (!process.IsValid()) {
+    if (!stderr_path.empty())
+      base::DeleteFile(stderr_path);
+    if (!mcp_config_path.empty())
+      base::DeleteFile(mcp_config_path);
+    fail_early("Failed to launch " + provider->name + " at " +
+               provider->resolved_path);
+    return;
+  }
+
+  RegisterActiveRun(conv_id, process.Pid());
+  RecordGatewayLog("info", log_source, app_id, "cli_start",
+                   provider->name + " run started", -1, provider->resolved_path);
+
+  io_task_runner->PostTask(
+      FROM_HERE, base::BindOnce(&BeginNdjsonStreamWithMeta, server,
+                                connection_id, model, "chat"));
+
+  cli_providers::StreamParseState parse_state;
+  auto emit_events = [&](const std::vector<cli_providers::StreamEvent>& evs) {
+    for (const cli_providers::StreamEvent& ev : evs) {
+      base::DictValue d;
+      d.Set("type", ev.type);
+      if (ev.type == "tool") {
+        d.Set("name", ev.name);
+      } else if (ev.type == "error") {
+        d.Set("error", ev.data);
+      } else {
+        d.Set("data", ev.data);
+      }
+      std::string out;
+      base::JSONWriter::Write(d, &out);
+      out.push_back('\n');
+      io_task_runner->PostTask(
+          FROM_HERE, base::BindOnce(&SendHttpChunk, server, connection_id,
+                                    std::move(out)));
+    }
+  };
+
+  std::string buffer;
+  char read_buf[4096];
+  while (true) {
+    if (!IsActiveRun(conv_id)) {
+      process.Terminate(/*exit_code=*/0, /*wait=*/false);
+      break;
+    }
+#if BUILDFLAG(IS_WIN)
+    DWORD win_read = 0;
+    if (!::ReadFile(read_handle.Get(), read_buf, sizeof(read_buf), &win_read,
+                    nullptr) ||
+        win_read == 0) {
+      break;
+    }
+    int n = static_cast<int>(win_read);
+#else
+    int n = HANDLE_EINTR(
+        read(read_file.GetPlatformFile(), read_buf, sizeof(read_buf)));
+    if (n <= 0)
+      break;
+#endif
+    buffer.append(read_buf, n);
+    size_t newline = std::string::npos;
+    while ((newline = buffer.find('\n')) != std::string::npos) {
+      std::string line = buffer.substr(0, newline);
+      buffer.erase(0, newline + 1);
+      std::vector<cli_providers::StreamEvent> events;
+      cli_providers::ParseStreamLine(provider->format, line, &parse_state,
+                                     &events);
+      emit_events(events);
+    }
+  }
+  if (!buffer.empty()) {
+    std::vector<cli_providers::StreamEvent> events;
+    cli_providers::ParseStreamLine(provider->format, buffer, &parse_state,
+                                   &events);
+    emit_events(events);
+  }
+
+  int exit_code = -1;
+  process.WaitForExit(&exit_code);
+  UnregisterActiveRun(conv_id);
+  if (!mcp_config_path.empty())
+    base::DeleteFile(mcp_config_path);
+
+  std::string stderr_tail;
+  if (!stderr_path.empty()) {
+    std::string stderr_all;
+    if (base::ReadFileToString(stderr_path, &stderr_all)) {
+      stderr_all = StripAnsiEscapes(stderr_all);
+      base::TrimWhitespaceASCII(stderr_all, base::TRIM_ALL, &stderr_all);
+      stderr_tail = stderr_all.size() > 4096
+                        ? stderr_all.substr(stderr_all.size() - 4096)
+                        : stderr_all;
+    }
+    base::DeleteFile(stderr_path);
+  }
+
+  std::string final_text = parse_state.full_text;
+  if (provider->format == "text" || provider->format == "auto")
+    base::TrimWhitespaceASCII(final_text, base::TRIM_TRAILING, &final_text);
+
+  RecordGatewayLog(
+      exit_code == 0 ? "info" : "error", log_source, app_id,
+      exit_code == 0 ? "cli_finish" : "cli_failed",
+      provider->name +
+          (exit_code == 0
+               ? " finished"
+               : (" failed (exit " + base::NumberToString(exit_code) + ")")),
+      exit_code, exit_code == 0 ? std::string() : stderr_tail);
+
+  if (exit_code != 0 && final_text.empty()) {
+    std::string err_msg = !parse_state.last_error.empty()
+                              ? parse_state.last_error
+                              : (provider->name + " failed (exit " +
+                                 base::NumberToString(exit_code) + ")");
+    if (parse_state.last_error.empty() && !stderr_tail.empty())
+      err_msg += ": " + stderr_tail;
+    if (!app_id.empty()) {
+      OnAppBuildStreamFinished(app_id, conv_id, exit_code,
+                               parse_state.session_id, final_text, err_msg);
+    }
+    base::DictValue err;
+    err.Set("type", "error");
+    err.Set("error", err_msg);
+    std::string err_line;
+    base::JSONWriter::Write(err, &err_line);
+    err_line.push_back('\n');
+    io_task_runner->PostTask(
+        FROM_HERE, base::BindOnce(&SendHttpChunk, server, connection_id,
+                                  std::move(err_line)));
+    io_task_runner->PostTask(
+        FROM_HERE, base::BindOnce(&EndNdjsonStream, server, connection_id));
+    return;
+  }
+
+  if (final_text.empty() && !stderr_tail.empty())
+    final_text = stderr_tail;
+
+  if (!conv_id.empty() && !final_text.empty())
+    SaveChatAssistantReply(conv_id, final_text, parse_state.session_id);
+  if (!app_id.empty()) {
+    OnAppBuildStreamFinished(app_id, conv_id, exit_code, parse_state.session_id,
+                             final_text, stderr_tail);
+  }
+
+  base::DictValue result_event;
+  result_event.Set("type", "result");
+  result_event.Set("model", model);
+  result_event.Set("model_label", provider->name);
+  result_event.Set("text", final_text);
+  result_event.Set("reply", final_text);
+  if (!parse_state.session_id.empty())
+    result_event.Set("sessionId", parse_state.session_id);
+  std::string result_line;
+  base::JSONWriter::Write(result_event, &result_line);
+  result_line.push_back('\n');
+  io_task_runner->PostTask(
+      FROM_HERE, base::BindOnce(&SendHttpChunk, server, connection_id,
+                                std::move(result_line)));
+  io_task_runner->PostTask(
+      FROM_HERE, base::BindOnce(&EndNdjsonStream, server, connection_id));
+}
+
 void RunGrokSearchStream(
     net::HttpServer* server,
     scoped_refptr<base::SingleThreadTaskRunner> io_task_runner,
@@ -3339,6 +3729,18 @@ void RunGrokAgentStream(
     const std::string& session_id,
     const std::string& model,
     const base::FilePath& cwd) {
+  if (cli_providers::IsCliModel(model)) {
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(
+            FROM_HERE,
+            base::BindOnce(&PumpCliProviderStream, server, io_task_runner,
+                           connection_id, conv_id, app_id, message, session_id,
+                           model, std::string(kAppBuildRules), std::string(),
+                           cwd, GrokStreamKind::kAppBuild));
+    return;
+  }
   base::ThreadPool::CreateSequencedTaskRunner(
       {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
@@ -3929,13 +4331,17 @@ std::string BuildChatRequest(const std::string& requested_model,
   return std::string();
 }
 
-// Grok models, plus Claude models once ant has a stored Console login.
+// Grok models, Claude models once ant has a stored Console login, plus any
+// detected and enabled local AI CLI providers (Claude Code, Antigravity,
+// Codex, Gemini, Grok CLI, Ollama, and custom user CLIs).
 base::ListValue ListChatModels() {
   base::ListValue models = ListGrokModels();
   if (ClaudeSignedIn()) {
     for (base::Value& m : ClaudeModelList())
       models.Append(std::move(m));
   }
+  for (base::Value& m : cli_providers::ListEnabledModelEntries())
+    models.Append(std::move(m));
   return models;
 }
 
@@ -4239,6 +4645,27 @@ void RunGrokChatStream(
     std::string session_id,
     std::string model,
     std::string page_context = std::string()) {
+  if (cli_providers::IsCliModel(model)) {
+    std::string rules =
+        std::string(ChatRulesForMessage(message)) +
+        "\n\nIDENTITY: You are running inside Xplor, an AI-native web browser, "
+        "powered by the local CLI provider \"" +
+        ModelDisplayName(model) +
+        "\". Answer concisely and helpfully. If Xplor MCP browser tools are "
+        "available, use them when asked to inspect or control browser tabs.";
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(&PumpCliProviderStream, server,
+                                  io_task_runner, connection_id,
+                                  std::move(conv_id), std::string(),
+                                  std::move(message), std::move(session_id),
+                                  std::move(model), std::move(rules),
+                                  std::move(page_context), base::FilePath(),
+                                  GrokStreamKind::kChat));
+    return;
+  }
   // Sidebar chat uses the OAuth token directly. session_id is the old CLI
   // harness resume handle and is intentionally ignored.
   (void)session_id;
@@ -5059,6 +5486,88 @@ bool GrokNative::TryHandleRequest(
   }
   if (info.method == "POST" && path == "/api/claude/logout") {
     SendJson(server, connection_id, net::HTTP_OK, SignOutClaude());
+    return true;
+  }
+
+  // Pluggable local AI CLI providers (Claude Code, Google Antigravity, Grok
+  // Build CLI, OpenAI Codex, Gemini CLI, Ollama, and custom user CLIs).
+  if (info.method == "GET" && path == "/api/cli-providers") {
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](net::HttpServer* srv,
+                          scoped_refptr<base::SingleThreadTaskRunner> io,
+                          int cid) {
+                         ReplyJsonOnIO(srv, io, cid,
+                                       cli_providers::ListProvidersDict());
+                       },
+                       server, io_task_runner, connection_id));
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/cli-providers") {
+    auto body = base::JSONReader::ReadDict(info.data, base::JSON_PARSE_RFC);
+    if (!body) {
+      base::DictValue err;
+      err.Set("error", "invalid json body");
+      SendJson(server, connection_id, net::HTTP_BAD_REQUEST, std::move(err));
+      return true;
+    }
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](net::HttpServer* srv,
+                          scoped_refptr<base::SingleThreadTaskRunner> io,
+                          int cid, base::DictValue req) {
+                         ReplyJsonOnIO(
+                             srv, io, cid,
+                             cli_providers::UpsertProviderFromDict(req));
+                       },
+                       server, io_task_runner, connection_id,
+                       std::move(*body)));
+    return true;
+  }
+  if (info.method == "POST" && base::StartsWith(path, "/api/cli-providers/") &&
+      base::EndsWith(path, "/test")) {
+    const std::string prefix = "/api/cli-providers/";
+    const std::string suffix = "/test";
+    std::string id =
+        path.substr(prefix.size(), path.size() - prefix.size() - suffix.size());
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](net::HttpServer* srv,
+                          scoped_refptr<base::SingleThreadTaskRunner> io,
+                          int cid, std::string provider_id) {
+                         ReplyJsonOnIO(
+                             srv, io, cid,
+                             cli_providers::TestProvider(provider_id));
+                       },
+                       server, io_task_runner, connection_id, std::move(id)));
+    return true;
+  }
+  if (info.method == "DELETE" &&
+      base::StartsWith(path, "/api/cli-providers/")) {
+    const std::string prefix = "/api/cli-providers/";
+    std::string id = path.substr(prefix.size());
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](net::HttpServer* srv,
+                          scoped_refptr<base::SingleThreadTaskRunner> io,
+                          int cid, std::string provider_id) {
+                         ReplyJsonOnIO(
+                             srv, io, cid,
+                             cli_providers::RemoveCustomProvider(provider_id));
+                       },
+                       server, io_task_runner, connection_id, std::move(id)));
     return true;
   }
 
@@ -6388,14 +6897,18 @@ bool GrokNative::TryHandleRequest(
       session_id = *sid;
     SaveSessions(data);
     if (chat_stream) {
-      // The model names the folders. This chat has no tool channel, so
-      // the reply is JSON and Xplor applies it to the tab strip.
-      if (MessageWantsOrganizeTabs(*message)) {
+      // The model names the folders. OAuth chat has no tool channel, so
+      // the reply is JSON and Xplor applies it to the tab strip. Local CLI
+      // providers bypass these OAuth-only fast paths so they handle the prompt
+      // directly.
+      if (!cli_providers::IsCliModel(model) &&
+          MessageWantsOrganizeTabs(*message)) {
         RunOrganizeTabsFastPath(server, io_task_runner, connection_id,
                                 conv_id, *message, model);
         return true;
       }
-      if (MessageWantsOpenTabs(*message)) {
+      if (!cli_providers::IsCliModel(model) &&
+          MessageWantsOpenTabs(*message)) {
         RunOpenTabsFastPath(server, io_task_runner, connection_id, conv_id,
                             *message, model);
         return true;

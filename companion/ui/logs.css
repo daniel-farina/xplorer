@@ -37,7 +37,19 @@ html.grok-build body {
 .logs-controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.logs-search {
+  width: 200px;
+}
+
+.logs-level-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
 }
 
 .logs-controls select {

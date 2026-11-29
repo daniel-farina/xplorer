@@ -47,6 +47,10 @@ UI_DST="$APP/Contents/Resources/companion/ui"
 mkdir -p "$(dirname "$UI_DST")"
 rm -rf "$UI_DST"
 cp -R "$XPLORER/companion/ui" "$UI_DST"
+if [ -f "$XPLORER/sdk/xplorer_mcp.py" ]; then
+  mkdir -p "$APP/Contents/Resources/sdk"
+  cp "$XPLORER/sdk/xplorer_mcp.py" "$APP/Contents/Resources/sdk/xplorer_mcp.py"
+fi
 
 # Stage Sparkle.framework into the bundle BEFORE signing so it is covered by the
 # signature. ditto preserves the Versions/Current symlink layout that a plain

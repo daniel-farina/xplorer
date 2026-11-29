@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Grok Settings — Xplor</title>
+  <title>Settings — Xplor</title>
   <link rel="icon" type="image/svg+xml" href="/grok-icon.svg">
   <link rel="stylesheet" href="/theme.css">
   <script>document.documentElement.setAttribute('data-theme',matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');</script>
@@ -15,59 +15,137 @@
   <div id="grok-toolbar-mount"></div>
   <main class="settings-page settings-shell">
     <nav class="settings-sidebar" aria-label="Settings sections">
-      <button type="button" class="settings-nav-btn active" data-pane="general">General</button>
-      <button type="button" class="settings-nav-btn" data-pane="providers">AI Providers</button>
-      <button type="button" class="settings-nav-btn" data-pane="appearance">Appearance</button>
-      <button type="button" class="settings-nav-btn" data-pane="favorites">Favorites</button>
-      <button type="button" class="settings-nav-btn" data-pane="bookmarks">Bookmarks</button>
-      <button type="button" class="settings-nav-btn" data-pane="updates">Updates</button>
+      <button type="button" class="settings-nav-btn active" data-pane="general">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="10" cy="18" r="2"/></svg>
+        <span>General</span>
+      </button>
+      <button type="button" class="settings-nav-btn" data-pane="providers">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
+        <span>AI Providers</span>
+      </button>
+      <button type="button" class="settings-nav-btn" data-pane="appearance">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 12l6.4-6.4"/></svg>
+        <span>Appearance</span>
+      </button>
+      <button type="button" class="settings-nav-btn" data-pane="favorites">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 3 14.9 8.9 21.4 9.8 16.7 14.4 17.8 20.9 12 17.8 6.2 20.9 7.3 14.4 2.6 9.8 9.1 8.9 12 3"/></svg>
+        <span>Favorites</span>
+      </button>
+      <button type="button" class="settings-nav-btn" data-pane="bookmarks">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>
+        <span>Bookmarks</span>
+      </button>
+      <button type="button" class="settings-nav-btn" data-pane="updates">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        <span>Updates</span>
+      </button>
     </nav>
 
     <div class="settings-main">
       <a class="settings-back" href="/">← Back to chat</a>
       <section class="settings-pane active" data-pane="general">
         <header class="settings-head">
-          <h1>Settings</h1>
-          <p>What opens when Xplor starts, and links to the rest of the browser.</p>
+          <h1>General</h1>
+          <p>Startup behavior, onboarding, and deeper browser engine settings.</p>
         </header>
 
         <section class="settings-card">
-          <h2>Home &amp; navigation</h2>
+          <h2>Startup &amp; Home</h2>
           <label class="settings-field">
-            <span>Default home when Xplor starts</span>
+            <span>Default home when Xplor opens a new tab</span>
             <select id="search-home">
+              <option value="web">Grok Web (New Tab search → grok.com)</option>
               <option value="build">Grok Build (conversations + apps)</option>
-              <option value="web">Grok Web (search → grok.com)</option>
               <option value="wiki">Grokipedia</option>
             </select>
           </label>
         </section>
 
         <section class="settings-card">
-          <h2>Welcome</h2>
-          <button type="button" id="replay-welcome" class="settings-btn">Show welcome screen again</button>
+          <h2>Onboarding</h2>
+          <p class="settings-hint settings-hint-top">Re-run the setup wizard to import browsers, pick favorites, or set Xplor as your default browser.</p>
+          <div class="settings-actions">
+            <button type="button" id="replay-welcome" class="settings-btn">Show welcome setup</button>
+          </div>
         </section>
 
         <section class="settings-card">
-          <h2>Chrome</h2>
-          <button type="button" id="open-chrome-settings" class="settings-btn">Open Chrome settings</button>
-          <p class="settings-hint">Browser engine settings, extensions, privacy, etc.</p>
+          <h2>Browser engine</h2>
+          <p class="settings-hint settings-hint-top">Manage extensions, passwords, site permissions, and Chromium engine internals.</p>
+          <div class="settings-actions">
+            <button type="button" id="open-chrome-settings" class="settings-btn">Open Chromium settings</button>
+          </div>
         </section>
-
       </section>
 
       <section class="settings-pane" data-pane="providers" hidden>
         <header class="settings-head">
           <h1>AI Providers</h1>
-          <p>Connect the AI services Xplor can use. Chat, page summaries and tab organizing work with any connected provider. Building apps uses Grok.</p>
+          <p>Connect cloud accounts or local AI CLIs (Claude Code, Google Antigravity, Grok CLI, OpenAI Codex, Gemini CLI, Ollama, or any custom command). Detected providers appear directly in the chat model picker.</p>
         </header>
+
+        <section class="settings-card" id="cli-providers-card">
+          <div class="cli-card-head">
+            <h2>Local AI CLIs <span class="provider-badge" id="cli-providers-badge"></span></h2>
+            <button type="button" id="cli-rescan" class="settings-btn settings-btn-sm">Rescan</button>
+          </div>
+          <p class="settings-hint settings-hint-top">Run any local AI CLI directly in Xplor with live streaming, session resume, and Xplor browser MCP environment variables.</p>
+          <div id="cli-providers-list" class="cli-list" aria-live="polite">
+            <p class="settings-hint">Scanning installed CLIs…</p>
+          </div>
+
+          <div class="cli-add-wrap">
+            <button type="button" id="cli-add-toggle" class="settings-btn">+ Add custom CLI provider</button>
+            <form id="cli-add-form" class="cli-add-form" hidden>
+              <div class="cli-form-grid">
+                <label class="settings-field">
+                  <span>Display name</span>
+                  <input type="text" id="cli-new-name" placeholder="e.g. Aider or My Local Agent" required autocomplete="off">
+                </label>
+                <label class="settings-field">
+                  <span>Binary or command path</span>
+                  <input type="text" id="cli-new-binary" placeholder="e.g. aider or /usr/local/bin/my-agent" required autocomplete="off" spellcheck="false">
+                </label>
+                <label class="settings-field cli-form-span">
+                  <span>Arguments template</span>
+                  <input type="text" id="cli-new-args" placeholder='e.g. --message "{{prompt}}" --yes' autocomplete="off" spellcheck="false">
+                  <small>Placeholders: <code>{{prompt}}</code>, <code>{{cwd}}</code>, <code>{{session_id}}</code>, <code>{{model}}</code>, <code>{{mcp_config}}</code>. If omitted, the prompt is appended as the last argument.</small>
+                </label>
+                <label class="settings-field">
+                  <span>Output format</span>
+                  <select id="cli-new-format">
+                    <option value="auto">Auto-detect JSON / plain text</option>
+                    <option value="text">Plain text stdout</option>
+                    <option value="claude">Claude / Antigravity stream-json</option>
+                    <option value="grok">Grok streaming-json</option>
+                    <option value="codex">OpenAI Codex JSONL</option>
+                    <option value="gemini">Gemini stream-json</option>
+                  </select>
+                </label>
+                <label class="settings-field">
+                  <span>Default model (optional)</span>
+                  <input type="text" id="cli-new-model" placeholder="Passed into {{model}}" autocomplete="off" spellcheck="false">
+                </label>
+              </div>
+              <div class="settings-actions">
+                <button type="submit" id="cli-new-submit" class="settings-btn settings-btn-primary">Add provider</button>
+                <button type="button" id="cli-new-cancel" class="settings-btn">Cancel</button>
+              </div>
+            </form>
+          </div>
+
+          <label class="settings-field settings-field-check provider-toggle">
+            <input type="checkbox" data-provider-toggle="local-cli" checked>
+            <span>Show Local AI CLIs in the chat model list</span>
+          </label>
+        </section>
 
         <section class="settings-card" id="account-card">
           <h2>Grok <span class="provider-badge" id="grok-badge"></span></h2>
-          <p class="settings-hint">Grok models through your Grok account. Sign in opens a tab. Also used to build apps.</p>
+          <p class="settings-hint settings-hint-top">Use Grok models through your Grok account. Sign-in stays inside Xplor. Required for building apps.</p>
           <p id="account-status" class="settings-hint">Checking…</p>
           <div class="settings-actions">
-            <button type="button" id="account-signin" class="settings-btn settings-btn-primary" hidden>Sign in</button>
+            <button type="button" id="account-signin" class="settings-btn settings-btn-primary" hidden>Sign in to Grok</button>
             <button type="button" id="account-signout" class="settings-btn" hidden>Sign out</button>
           </div>
           <label class="settings-field settings-field-check provider-toggle">
@@ -78,20 +156,20 @@
 
         <section class="settings-card" id="claude-card">
           <h2>Claude <span class="provider-badge" id="claude-badge"></span></h2>
-          <p class="settings-hint">Use Claude models in chat by signing in with your Anthropic Console account. Usage is billed at API rates to the Console organization you choose, so it needs Console credits. It does not use a Claude Pro or Max plan.</p>
+          <p class="settings-hint settings-hint-top">Use Claude models in chat via your Anthropic Console account. Usage bills at API rates to your Console organization (not Claude Pro/Max).</p>
           <p id="claude-status" class="settings-hint">Checking…</p>
           <div id="claude-install" class="claude-install" hidden>
-            <p class="settings-hint">Claude sign-in uses Anthropic's <code>ant</code> command-line tool. Install it in Terminal, then come back and click Check again.</p>
+            <p class="settings-hint">Claude sign-in uses Anthropic's <code>ant</code> CLI. Install it in Terminal, then click Check again.</p>
             <div class="claude-cmd">
               <code id="claude-install-cmd">brew install anthropics/tap/ant</code>
               <button type="button" id="claude-copy" class="settings-btn">Copy</button>
             </div>
-            <p class="settings-hint"><a id="claude-install-help" href="https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart" target="_blank" rel="noopener">Other ways to install</a></p>
+            <p class="settings-hint"><a id="claude-install-help" href="https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart" target="_blank" rel="noopener">Other installation options</a></p>
           </div>
           <div id="claude-code-row" class="claude-code-row" hidden>
-            <p class="settings-hint">Approve in the Claude tab that just opened, then paste the code it shows here.</p>
+            <p class="settings-hint">Approve access in the Claude tab that just opened, then paste the authorization code here.</p>
             <div class="claude-cmd">
-              <input type="text" id="claude-code" placeholder="Paste code" autocomplete="off" spellcheck="false">
+              <input type="text" id="claude-code" placeholder="Paste authorization code" autocomplete="off" spellcheck="false">
               <button type="button" id="claude-code-submit" class="settings-btn settings-btn-primary">Finish sign-in</button>
             </div>
           </div>
@@ -100,15 +178,15 @@
             <button type="button" id="claude-recheck" class="settings-btn" hidden>Check again</button>
             <button type="button" id="claude-signout" class="settings-btn" hidden>Sign out</button>
           </div>
-                  <label class="settings-field settings-field-check provider-toggle">
+          <label class="settings-field settings-field-check provider-toggle">
             <input type="checkbox" data-provider-toggle="claude" checked>
             <span>Show Claude models in the chat model list</span>
           </label>
         </section>
 
         <section class="settings-card">
-          <h2>Defaults</h2>
-          <p class="settings-hint">Models from every connected provider are listed. Each chat can still switch models from the picker under the input.</p>
+          <h2>Default models</h2>
+          <p class="settings-hint settings-hint-top">Models from every connected provider appear here. You can still override the model per chat.</p>
           <label class="settings-field">
             <span>Default chat model</span>
             <select id="chat-model"></select>
@@ -116,31 +194,43 @@
           <label class="settings-field">
             <span>Default search model</span>
             <select id="search-model"></select>
-
           </label>
         </section>
 
         <section class="settings-card">
-          <h2>Replies</h2>
+          <h2>Agent turns</h2>
           <label class="settings-field">
-            <span>How many steps an agent can take per reply</span>
+            <span>Maximum steps an agent can take per reply</span>
             <input type="number" id="max-turns" min="1" max="200" step="1">
-            <small>Higher allows longer tasks. Lower is faster. Default 50.</small>
+            <small>Higher lets agents complete deeper multi-tab tasks; lower gives faster replies. Default: 50.</small>
           </label>
         </section>
-
       </section>
 
       <section class="settings-pane" data-pane="appearance" hidden>
         <header class="settings-head">
           <h1>Appearance</h1>
-          <p>Light or dark, and the color of the window.</p>
+          <p>Window color scheme, sidebar panel tone, and new-tab backdrop.</p>
         </header>
 
         <section class="settings-card">
-          <h2>Browser appearance</h2>
-          <label class="settings-field">
-            <span>Chrome color scheme</span>
+          <h2>Color scheme</h2>
+          <div class="theme-pills" role="radiogroup" aria-label="Color scheme">
+            <button type="button" class="theme-pill" data-scheme="system">
+              <span class="theme-swatch theme-swatch-system" aria-hidden="true"></span>
+              <span>Match system</span>
+            </button>
+            <button type="button" class="theme-pill" data-scheme="light">
+              <span class="theme-swatch theme-swatch-light" aria-hidden="true"></span>
+              <span>Light</span>
+            </button>
+            <button type="button" class="theme-pill" data-scheme="dark">
+              <span class="theme-swatch theme-swatch-dark" aria-hidden="true"></span>
+              <span>Dark</span>
+            </button>
+          </div>
+          <label class="settings-field" hidden>
+            <span>Color scheme</span>
             <select id="browser-theme">
               <option value="system">Match system</option>
               <option value="light">Light</option>
@@ -150,24 +240,27 @@
         </section>
 
         <section class="settings-card">
-          <h2>Theme color</h2>
-          <p class="settings-hint">Right-click the sidebar and choose <b>Panel Color</b>. The color applies to the sidebar, the top bar, chat, the new-tab page and these settings.</p>
+          <h2>Sidebar panel color</h2>
+          <p class="settings-hint settings-hint-top">Right-click empty space in the left sidebar and choose <b>Panel Color</b> to tint the window frame, sidebar, chat panel, and settings together.</p>
         </section>
 
         <section class="settings-card">
-          <h2>New-tab background</h2>
-          <p class="settings-hint">Open a new tab and click the gear in the top-right corner to pick a color, gradient or image for light and dark mode.</p>
+          <h2>New-tab backdrop</h2>
+          <p class="settings-hint settings-hint-top">Customize separate solid colors, gradients, star fields, or custom photos for light and dark modes using the <b>Backdrop</b> button in the top-right corner of any New Tab.</p>
+          <div class="settings-actions">
+            <a href="/search" class="settings-btn">Open New Tab</a>
+          </div>
         </section>
       </section>
 
       <section class="settings-pane" data-pane="favorites" hidden>
         <header class="settings-head">
-          <h1>Favorites</h1>
-          <p>The app icons at the top of the sidebar, up to 12. Reorder, rename, or remove them here, or right-click an icon. The + tile adds the page you are on.</p>
+          <h1>Favorites <span class="settings-count-pill" id="favorites-count"></span></h1>
+          <p>Pinned icon tiles at the very top of your left sidebar (up to 12). Ideal for apps you switch to constantly like Gmail, GitHub, or Grok.</p>
         </header>
 
         <section class="settings-card">
-          <h2>Favorites</h2>
+          <h2>Pinned icon tiles</h2>
           <div id="favorites-editor" class="toolbar-editor"></div>
           <div class="tb-add-bar">
             <button type="button" id="favorites-add" class="settings-btn">+ Add favorite</button>
@@ -175,7 +268,7 @@
         </section>
 
         <div class="settings-actions">
-          <button type="button" id="favorites-save" class="settings-btn settings-btn-primary">Save</button>
+          <button type="button" id="favorites-save" class="settings-btn settings-btn-primary">Save favorites</button>
         </div>
         <p id="favorites-status" class="settings-status" role="status" aria-live="polite"></p>
       </section>
@@ -183,11 +276,11 @@
       <section class="settings-pane" data-pane="bookmarks" hidden>
         <header class="settings-head">
           <h1>Bookmarks</h1>
-          <p>Tabs that stay open in the Bookmarks group. Add, rename, reorder, or remove them. Changes show up in the sidebar right away.</p>
+          <p>Persistent tabs kept in the sidebar’s <b>Bookmarks</b> folder across launches. Unlike top icon Favorites, Bookmarks stay open as full sidebar rows.</p>
         </header>
 
         <section class="settings-card">
-          <h2>Bookmarks</h2>
+          <h2>Sidebar bookmark tabs</h2>
           <div id="bookmarks-editor" class="toolbar-editor"></div>
           <div class="tb-add-bar">
             <button type="button" id="bookmarks-add" class="settings-btn">+ Add bookmark</button>
@@ -195,7 +288,7 @@
         </section>
 
         <div class="settings-actions">
-          <button type="button" id="bookmarks-save" class="settings-btn settings-btn-primary">Save</button>
+          <button type="button" id="bookmarks-save" class="settings-btn settings-btn-primary">Save bookmarks</button>
         </div>
         <p id="bookmarks-status" class="settings-status" role="status" aria-live="polite"></p>
       </section>
@@ -203,7 +296,7 @@
       <section class="settings-pane" data-pane="updates" hidden>
         <header class="settings-head">
           <h1>Updates</h1>
-          <p>Xplor checks for updates automatically and installs them in the background. Turn that off or check on demand here.</p>
+          <p>Keep Xplor up to date automatically or run an on-demand check.</p>
         </header>
 
         <section class="settings-card">
@@ -212,13 +305,15 @@
             <input type="checkbox" id="updates-auto-check">
             <span>Automatically check for updates</span>
           </label>
-          <p class="settings-hint">When on, Xplor checks once a day and lets you know when a new version is available.</p>
+          <p class="settings-hint">Checks daily in the background and notifies you when a newer release is ready.</p>
         </section>
 
         <section class="settings-card">
           <h2>Check now</h2>
-          <button type="button" id="updates-check-btn" class="settings-btn settings-btn-primary">Check for updates now</button>
-          <p class="settings-hint">Runs an immediate check; Xplor shows a dialog if an update is available.</p>
+          <div class="settings-actions">
+            <button type="button" id="updates-check-btn" class="settings-btn settings-btn-primary">Check for updates</button>
+          </div>
+          <p class="settings-hint">Runs an immediate check against GitHub Releases.</p>
         </section>
 
         <section class="settings-card settings-readonly">

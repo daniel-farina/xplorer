@@ -20,6 +20,7 @@
 #include "base/task/cancelable_task_tracker.h"
 #include "cc/paint/paint_flags.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
@@ -97,6 +98,7 @@
 #include "ui/views/border.h"
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/label_button.h"
+#include "ui/views/controls/highlight_path_generator.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/textfield/textfield.h"
 #include "ui/views/focus/focus_manager.h"
@@ -109,9 +111,9 @@ namespace xplorer {
 namespace {
 
 constexpr gfx::Insets kHeaderMargins = gfx::Insets::TLBR(8, 8, 2, 8);
-constexpr gfx::Insets kSectionLabelMargins = gfx::Insets::TLBR(14, 8, 2, 8);
+constexpr gfx::Insets kSectionLabelMargins = gfx::Insets::TLBR(14, 10, 2, 8);
 constexpr int kSpaceSwatchSize = 16;
-constexpr int kPinSize = 32;
+constexpr int kPinSize = 34;
 constexpr int kPinsPerRow = 6;
 constexpr int kMaxPins = 12;
 constexpr int kPinIcon = 18;
@@ -412,14 +414,19 @@ class PinnedAppButton : public views::ImageButton,
                             ui::mojom::MenuSourceType::kMouse);
   }
 
-  // Each pin sits on a small rounded tile. Without one, dark logos such as
-  // GitHub disappeared on the dark sidebar.
+  // Each pin sits on a crisp rounded frosted tile. Light surface ensures dark
+  // site logos (like GitHub) stay crisp on a dark sidebar.
   void OnThemeChanged() override {
     views::ImageButton::OnThemeChanged();
+    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), 9.0f);
     const SkColor tile = SidebarBackdropIsDark()
-                             ? SkColorSetARGB(0xEB, 0xEC, 0xEC, 0xEF)
-                             : SkColorSetARGB(0xB8, 0xFF, 0xFF, 0xFF);
-    SetBackground(views::CreateRoundedRectBackground(tile, 7.0f));
+                             ? SkColorSetARGB(0xDC, 0xF0, 0xF2, 0xF5)
+                             : SkColorSetARGB(0xCC, 0xFF, 0xFF, 0xFF);
+    const SkColor border = SidebarBackdropIsDark()
+                               ? SkColorSetARGB(0x28, 0xFF, 0xFF, 0xFF)
+                               : SkColorSetARGB(0x18, 0x0E, 0x10, 0x15);
+    SetBackground(views::CreateRoundedRectBackground(tile, 9.0f));
+    SetBorder(views::CreateRoundedRectBorder(1, 9, border));
   }
 
   void OnIcon(const favicon_base::LargeIconResult& result) {
@@ -757,32 +764,48 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
   field->SetAccessibleName(u"Search or Enter URL");
   capsule_layout->SetFlexForView(field, 1);
 
-  // Chat and the extension icons. The top toolbar is hidden, so this row
-  // is the only place those controls live.
+  // Chat, extensions, and create menu. Styled as refined frosted pills with
+  // crisp vector icons so the sidebar header feels intentional and balanced.
   tools_ = AddChildView(std::make_unique<views::View>());
   auto* tools_layout =
       tools_->SetLayoutManager(std::make_unique<views::BoxLayout>(
           views::BoxLayout::Orientation::kHorizontal,
-          gfx::Insets::TLBR(0, 6, 2, 6), 4));
+          gfx::Insets::TLBR(4, 8, 4, 8), 6));
   tools_layout->set_cross_axis_alignment(
       views::BoxLayout::CrossAxisAlignment::kCenter);
   chat_button_ = tools_->AddChildView(std::make_unique<views::LabelButton>(
       base::BindRepeating(&XplorerSidebarChromeView::ToggleChat,
                           base::Unretained(this)),
       u"Chat"));
-  chat_button_->SetTooltipText(u"Open Grok chat");
+  chat_button_->SetTooltipText(u"Toggle Grok side panel");
+  chat_button_->SetImageLabelSpacing(6);
+  chat_button_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(5, 10)));
+  views::InstallRoundRectHighlightPathGenerator(chat_button_, gfx::Insets(),
+                                                9.0f);
+
   extensions_button_ =
       tools_->AddChildView(std::make_unique<views::LabelButton>(
           base::BindRepeating(&XplorerSidebarChromeView::OpenExtensions,
                               base::Unretained(this)),
-          u"Extensions"));
+          std::u16string()));
   extensions_button_->SetTooltipText(u"Extensions");
+  extensions_button_->SetAccessibleName(u"Extensions");
+  extensions_button_->SetHorizontalAlignment(gfx::ALIGN_CENTER);
+  extensions_button_->SetBorder(
+      views::CreateEmptyBorder(gfx::Insets::VH(5, 7)));
+  views::InstallRoundRectHighlightPathGenerator(extensions_button_,
+                                                gfx::Insets(), 9.0f);
+
   create_button_ = tools_->AddChildView(std::make_unique<views::LabelButton>(
       base::BindRepeating(&XplorerSidebarChromeView::ShowCreateMenu,
                           base::Unretained(this), gfx::Point()),
-      u"+"));
-  create_button_->SetTooltipText(u"New tab, folder, or split");
+      std::u16string()));
+  create_button_->SetTooltipText(u"New tab, folder, favorite, or split");
   create_button_->SetAccessibleName(u"New");
+  create_button_->SetHorizontalAlignment(gfx::ALIGN_CENTER);
+  create_button_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(5, 7)));
+  views::InstallRoundRectHighlightPathGenerator(create_button_, gfx::Insets(),
+                                                9.0f);
 
   auto* tabs_label =
       AddChildView(std::make_unique<XplorerSidebarSectionLabel>(u"Today"));
@@ -1392,17 +1415,37 @@ void XplorerSidebarChromeView::ApplySidebarTone() {
     NoteSidebarSampleBounds(surface->GetBoundsInScreen());
   }
   const SkColor ink = SidebarInkColor();
+  const SkColor muted_ink = SkColorSetA(ink, 0x99);
+  const bool dark = SidebarBackdropIsDark();
+  const SkColor pill_bg = dark ? SkColorSetARGB(0x1C, 0xFF, 0xFF, 0xFF)
+                               : SkColorSetARGB(0x14, 0x0E, 0x10, 0x15);
   if (space_title_) {
     space_title_->SetEnabledColor(ink);
   }
   if (chat_button_) {
     chat_button_->SetEnabledTextColors(ink);
+    chat_button_->SetImageModel(
+        views::Button::STATE_NORMAL,
+        ui::ImageModel::FromVectorIcon(kGrokIcon, ink, 14));
+    chat_button_->SetBackground(
+        views::CreateRoundedRectBackground(pill_bg, 9.0f));
   }
   if (extensions_button_) {
     extensions_button_->SetEnabledTextColors(ink);
+    extensions_button_->SetImageModel(
+        views::Button::STATE_NORMAL,
+        ui::ImageModel::FromVectorIcon(vector_icons::kExtensionFilledIcon, ink,
+                                       15));
+    extensions_button_->SetBackground(
+        views::CreateRoundedRectBackground(pill_bg, 9.0f));
   }
   if (create_button_) {
     create_button_->SetEnabledTextColors(ink);
+    create_button_->SetImageModel(
+        views::Button::STATE_NORMAL,
+        ui::ImageModel::FromVectorIcon(kAddIcon, ink, 15));
+    create_button_->SetBackground(
+        views::CreateRoundedRectBackground(pill_bg, 9.0f));
   }
   if (url_field_) {
     url_field_->SetColor(ink);
@@ -1429,7 +1472,9 @@ void XplorerSidebarChromeView::ApplySidebarTone() {
   while (!stack.empty()) {
     views::View* view = stack.back();
     stack.pop_back();
-    if (auto* label = views::AsViewClass<views::Label>(view)) {
+    if (views::IsViewClass<XplorerSidebarSectionLabel>(view)) {
+      views::AsViewClass<views::Label>(view)->SetEnabledColor(muted_ink);
+    } else if (auto* label = views::AsViewClass<views::Label>(view)) {
       label->SetEnabledColor(ink);
     }
     if (auto* row = views::AsViewClass<XplorerSidebarRowButton>(view)) {

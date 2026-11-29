@@ -8,20 +8,36 @@
   <link rel="stylesheet" href="/welcome.css">
 </head>
 <body>
+  <header class="wizard-chrome" id="wizard-chrome" aria-label="Setup progress">
+    <button type="button" class="wizard-back" id="wizard-back" hidden>
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+      <span>Back</span>
+    </button>
+    <div class="wizard-progress" id="wizard-progress" role="progressbar" aria-valuemin="1" aria-valuemax="6" aria-valuenow="1"></div>
+    <span class="wizard-counter" id="wizard-counter">1 / 6</span>
+  </header>
+
   <main class="flow" id="flow">
     <section class="step intro" data-step="intro" aria-label="Welcome">
-      <p class="eyebrow">Xplor</p>
-      <h1 class="slogan">A calmer way to browse.</h1>
-      <p class="sub">Grok sits beside the page. The rest of the window stays quiet.</p>
+      <div class="intro-inner">
+        <div class="intro-brand">
+          <span class="intro-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><path d="M9 9 L23 23 M23 9 L9 23"/></svg>
+          </span>
+          <p class="eyebrow">Xplor</p>
+        </div>
+        <h1 class="slogan">A calmer way to browse.</h1>
+        <p class="sub">Grok sits beside the page. The rest of the window stays quiet.</p>
+      </div>
       <button type="button" class="arrow" id="intro-next" aria-label="Continue">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h12M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h12M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
     </section>
 
     <section class="step account hidden" data-step="account" aria-label="Sign in">
       <div class="split">
         <div class="split-copy">
-          <p class="eyebrow">Xplor</p>
+          <p class="eyebrow">Step 2 · Account</p>
           <h1>Sign in to Grok.</h1>
           <p>Chat, search, and the sidebar all use the same account. Sign-in stays in this window.</p>
         </div>
@@ -39,7 +55,7 @@
 
     <section class="step import hidden" data-step="import" aria-label="Import">
       <div class="sheet">
-        <p class="eyebrow">Bring it with you</p>
+        <p class="eyebrow">Step 3 · Bring it with you</p>
         <h1>Import from Safari or another browser.</h1>
         <p class="lead">Bookmarks, history, and passwords stay on this Mac. Nothing is uploaded.</p>
         <div id="browser-list" class="browser-list" aria-live="polite"></div>
@@ -59,7 +75,7 @@
 
     <section class="step favorites hidden" data-step="favorites" aria-label="Favorite apps">
       <div class="sheet">
-        <p class="eyebrow">Sidebar</p>
+        <p class="eyebrow">Step 4 · Sidebar</p>
         <h1>Which apps should stay pinned?</h1>
         <p class="lead">These sit at the top left of the sidebar. You can change them later.</p>
         <div id="app-grid" class="app-grid"></div>
@@ -71,7 +87,7 @@
 
     <section class="step theme hidden" data-step="theme" aria-label="Theme">
       <div class="sheet">
-        <p class="eyebrow">Tone</p>
+        <p class="eyebrow">Step 5 · Tone</p>
         <h1>Pick a tone.</h1>
         <p class="lead">Cool blacks and greys. You can change it later.</p>
         <div id="tone-grid" class="tone-grid"></div>
@@ -83,7 +99,7 @@
 
     <section class="step default hidden" data-step="default" aria-label="Default browser">
       <div class="sheet">
-        <p class="eyebrow">Last step</p>
+        <p class="eyebrow">Step 6 · Last step</p>
         <h1>Open links in Xplor?</h1>
         <p class="lead" id="default-note">macOS will ask you to confirm. The window then uses a blurred sidebar, with your apps pinned at the top left.</p>
         <p class="error" id="default-error" hidden></p>

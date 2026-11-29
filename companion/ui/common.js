@@ -271,11 +271,70 @@ function syncCompanionToolbarPill() {
   });
 }
 
-// Navigation now lives in the native "Bookmarks" tab group, so the in-page web
-// bar auto-mount is suppressed. mountGrokToolbar remains defined for explicit
-// callers; we just no longer auto-call it on load.
-// (Previously: DOMContentLoaded → mountGrokToolbar() when
-//  document.body.dataset.grokToolbar === 'auto'.)
+// Navigation on full-tab companion pages (/apps, /schedules, /logs, /settings,
+// /app): mounts a crisp unified Xplor workspace header so companion tabs are
+// never stranded without navigation. Hidden automatically inside the narrow
+// 440px native side panel via CSS (@media max-width: 560px).
+function mountXplorWorkspaceBar() {
+  if (document.querySelector('.xpl-ws-bar')) return;
+  const path = (location.pathname || '').toLowerCase();
+  // Never mount on the main chat side panel (/), New Tab (/search), or onboarding (/welcome).
+  if (path === '/' || path === '' || path.startsWith('/search') || path.startsWith('/welcome')) {
+    return;
+  }
+  const navItems = [
+    {
+      id: 'search', href: '/search', label: 'New Tab',
+      match: (p) => p.startsWith('/search'),
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
+    },
+    {
+      id: 'apps', href: '/apps', label: 'Apps',
+      match: (p) => p.startsWith('/apps') || p.startsWith('/app'),
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+    },
+    {
+      id: 'schedules', href: '/schedules', label: 'Schedules',
+      match: (p) => p.startsWith('/schedules'),
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    },
+    {
+      id: 'logs', href: '/logs', label: 'Logs',
+      match: (p) => p.startsWith('/logs'),
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+    },
+    {
+      id: 'settings', href: '/settings', label: 'Settings',
+      match: (p) => p.startsWith('/settings'),
+      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg>',
+    },
+  ];
+  const bar = document.createElement('header');
+  bar.className = 'xpl-ws-bar';
+  bar.setAttribute('role', 'banner');
+  bar.innerHTML =
+    '<a class="xpl-ws-brand" href="/search" title="Xplor Home">' +
+      '<span class="xpl-ws-brand-mark" aria-hidden="true">' +
+        '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><path d="M9 9 L23 23 M23 9 L9 23"/></svg>' +
+      '</span>' +
+      '<span>Xplor</span>' +
+    '</a>' +
+    '<nav class="xpl-ws-nav" aria-label="Xplor workspace">' +
+      navItems.map((it) =>
+        `<a class="xpl-ws-link${it.match(path) ? ' active' : ''}" href="${it.href}">${it.svg}<span>${it.label}</span></a>`
+      ).join('') +
+    '</nav>' +
+    '<div class="xpl-ws-right"></div>';
+  const mount = document.getElementById('grok-toolbar-mount');
+  if (mount) mount.replaceWith(bar);
+  else document.body.insertAdjacentElement('afterbegin', bar);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', mountXplorWorkspaceBar, { once: true });
+} else {
+  mountXplorWorkspaceBar();
+}
 
 /** Wire Grok Build / Grok Web / Groki home toggle. */
 async function initSearchHomeToggle(container, { onSwitch, pageHome } = {}) {
@@ -419,10 +478,22 @@ async function fetchModels() {
 // Providers the user hid in Settings > AI Providers. Shared by every Xplor
 // page (same origin).
 const HIDDEN_PROVIDERS_KEY = 'xplorer_hidden_providers';
-const PROVIDER_NAMES = { grok: 'Grok', claude: 'Claude' };
+const CLI_PROVIDERS_SYNC_KEY = 'xplorer_cli_providers_sync';
+const PROVIDER_NAMES = {
+  grok: 'Grok',
+  claude: 'Claude',
+  'local-cli': 'Local AI CLIs',
+};
+
+function isLocalCliModel(model) {
+  return /^cli:/.test(String(model || ''));
+}
 
 function modelProvider(m) {
-  return m.provider || (/^claude-/.test(m.id || '') ? 'claude' : 'grok');
+  if (m.provider) return m.provider;
+  if (/^cli:/.test(m.id || '')) return 'local-cli';
+  if (/^claude-/.test(m.id || '')) return 'claude';
+  return 'grok';
 }
 
 function getHiddenProviders() {
@@ -495,19 +566,22 @@ function applySystemTheme() {
 // /api/theme returns Chrome's computed palette only while a color theme is on.
 const THEME_VARS = {
   // Page = the toolbar tone, so the panel continues the sidebar and top bar.
-  // Bubbles, cards and hover fills use the deeper container tone.
+  // Bubbles, cards and hover fills use distinct tones so user vs assistant
+  // messages stay visually separated even under a browser color theme.
   '--bg': 'toolbar',
   '--surface': 'surface',
-  '--surface-elevated': 'surface',
-  '--card-bg': 'frame',
+  '--surface-elevated': 'frame',
+  '--card-bg': 'surface',
   '--input-bg': 'frame',
-  '--user-bg': 'surface',
+  '--user-bg': 'primary',
+  '--user-text': 'on_primary',
   '--assistant-bg': 'surface',
   '--text': 'text',
   '--text-secondary': 'text_secondary',
   '--muted': 'text_secondary',
   '--border': 'divider',
   '--accent': 'primary',
+  '--signal': 'primary',
   '--button-bg': 'primary',
   '--button-text': 'on_primary',
 };

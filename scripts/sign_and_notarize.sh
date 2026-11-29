@@ -54,6 +54,12 @@ if [ -d "$UI_SRC" ]; then
 else
   echo "WARNING: companion UI not found at $UI_SRC — app will not be self-contained" >&2
 fi
+MCP_SRC="$(cd "$(dirname "$0")/.." && pwd)/sdk/xplorer_mcp.py"
+if [ -f "$MCP_SRC" ]; then
+  echo "==> Bundling xplorer_mcp.py into $APP/Contents/Resources/sdk/xplorer_mcp.py"
+  mkdir -p "$APP/Contents/Resources/sdk"
+  cp "$MCP_SRC" "$APP/Contents/Resources/sdk/xplorer_mcp.py"
+fi
 
 echo "==> Signing $APP with: $IDENTITY"
 

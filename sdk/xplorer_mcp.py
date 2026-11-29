@@ -27,12 +27,21 @@ PROTO = "2024-11-05"
 
 
 def gateway():
-    """Read the fixed discovery file the browser writes at startup."""
+    """Resolve gateway URL + token from env overrides first, then ~/.xplorer/gateway.json."""
+    env_url = os.environ.get("XPLORER_GATEWAY_URL", "").strip()
+    env_token = os.environ.get("XPLORER_TOKEN", "").strip()
+    if env_url and env_token:
+        return {"url": env_url.rstrip("/"), "token": env_token}
     home = pathlib.Path.home()
     for name in (".xplorer", ".xbrowser", ".xplorer"):
         p = home / name / "gateway.json"
         if p.exists():
-            return json.loads(p.read_text())
+            data = json.loads(p.read_text())
+            if env_url:
+                data["url"] = env_url.rstrip("/")
+            if env_token:
+                data["token"] = env_token
+            return data
     raise RuntimeError(
         "Xplorer is not running (no ~/.xplorer/gateway.json). Launch "
         "Xplorer first.")

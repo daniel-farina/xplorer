@@ -1,13 +1,23 @@
 const $ = (s) => document.querySelector(s);
 const form = $('#search-form');
 const input = $('#q');
-const submitBtn = form?.querySelector('button[type="submit"]');
-const hero = $('#hero');
+const submitBtn = $('#search-submit') || form?.querySelector('button[type="submit"]');
 const modesEl = $('#search-modes');
+const leadIcon = $('#search-lead-icon');
+const errorEl = $('#search-error');
 
 let mode = 'web';
 
-const MODE_LABELS = { web: 'Web', imagine: 'Imagine' };
+const LEAD_ICONS = {
+  web: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
+  imagine: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>',
+};
+
+function showSearchError(msg) {
+  if (!errorEl) return;
+  errorEl.textContent = msg || '';
+  errorEl.hidden = !msg;
+}
 
 function syncUrl() {
   const q = input.value.trim();
@@ -27,14 +37,19 @@ function setMode(next) {
   modesEl?.querySelectorAll('[data-mode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   });
+  if (leadIcon) leadIcon.innerHTML = LEAD_ICONS[mode] || LEAD_ICONS.web;
+  const label = submitBtn?.querySelector('span');
+  if (label) label.textContent = mode === 'imagine' ? 'Create' : 'Search';
   input.placeholder = mode === 'imagine'
-    ? 'Describe an image to generate…'
-    : 'Search with Grok…';
+    ? 'Describe an image to imagine…'
+    : 'Search the web with Grok…';
+  showSearchError('');
   syncUrl();
   persistSearchMode(mode);
 }
 
 async function openGrokWebQuery(query) {
+  showSearchError('');
   if (submitBtn) submitBtn.disabled = true;
   try {
     let dest;
@@ -53,14 +68,17 @@ async function openGrokWebQuery(query) {
     }
     window.location.href = dest;
   } catch (err) {
-    alert(`Grok Web failed: ${err.message}`);
+    showSearchError(`Could not open Grok: ${err.message}`);
   } finally {
     if (submitBtn) submitBtn.disabled = false;
   }
 }
 
 modesEl?.querySelectorAll('[data-mode]').forEach((btn) => {
-  btn.addEventListener('click', () => setMode(btn.dataset.mode));
+  btn.addEventListener('click', () => {
+    setMode(btn.dataset.mode);
+    input?.focus();
+  });
 });
 
 form?.addEventListener('submit', async (e) => {
@@ -73,6 +91,7 @@ form?.addEventListener('submit', async (e) => {
 });
 
 input?.addEventListener('input', () => {
+  showSearchError('');
   persistSearchQuery(input.value.trim());
   syncUrl();
 });
@@ -120,14 +139,10 @@ if (modeParam && ['web', 'imagine'].includes(modeParam)) {
 } else {
   setMode(getStoredSearchMode() === 'imagine' ? 'imagine' : 'web');
 }
-// A fresh new tab opens a blank Grok home — only honor an explicit ?q= in the
-// URL; do NOT auto-restore the last search (that made every new tab reopen the
-// previous query, e.g. /search?q=xcnn).
+
 const urlQuery = urlParams.get('q');
 if (urlQuery) {
   input.value = urlQuery;
   syncUrl();
-}
-if (urlQuery) {
   openGrokWebQuery(urlQuery);
 }

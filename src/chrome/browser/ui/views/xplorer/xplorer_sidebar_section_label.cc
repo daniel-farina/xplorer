@@ -60,7 +60,7 @@ void XplorerSidebarSectionLabel::OnThemeChanged() {
   if (!colors) {
     return;
   }
-  SetEnabledColor(SidebarInkColor());
+  SetEnabledColor(SkColorSetA(SidebarInkColor(), 0x99));
   SetBackgroundColor(SK_ColorTRANSPARENT);
 }
 

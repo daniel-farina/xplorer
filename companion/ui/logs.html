@@ -17,9 +17,10 @@
     <header class="logs-head">
       <div>
         <h1>System logs</h1>
-        <p>Recent app build, runtime, and gateway events. Kept in memory (last 500); newest at the bottom.</p>
+        <p>Live build, runtime, and gateway events kept in memory (last 500). Click any row with › to inspect stderr or details.</p>
       </div>
       <div class="logs-controls">
+        <input type="search" id="log-search" class="logs-search" placeholder="Filter messages…" autocomplete="off" aria-label="Filter log messages">
         <select id="log-source" title="Filter by source">
           <option value="">All sources</option>
           <option value="build">Build</option>
@@ -27,10 +28,17 @@
           <option value="search">Search</option>
           <option value="chat">Chat</option>
         </select>
-        <label class="logs-auto"><input type="checkbox" id="log-auto" checked> Auto-refresh</label>
+        <label class="logs-auto"><input type="checkbox" id="log-auto" checked> Live</label>
         <button type="button" id="log-refresh" class="logs-btn">Refresh</button>
       </div>
     </header>
+
+    <div class="logs-level-bar" id="log-levels" role="group" aria-label="Filter by level">
+      <button type="button" class="apps-filter active" data-level="">All</button>
+      <button type="button" class="apps-filter" data-level="info">Info</button>
+      <button type="button" class="apps-filter" data-level="warn">Warn</button>
+      <button type="button" class="apps-filter" data-level="error">Error</button>
+    </div>
 
     <section class="logs-table-wrap">
       <table class="logs-table">
@@ -39,7 +47,7 @@
         </thead>
         <tbody id="logs-body"></tbody>
       </table>
-      <p id="logs-empty" class="logs-empty" hidden>No log events yet. Build or open an app to generate some.</p>
+      <p id="logs-empty" class="logs-empty" hidden>No log events match the current filter.</p>
     </section>
   </main>
 

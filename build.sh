@@ -50,6 +50,12 @@ else
   rm -rf "$UI_DST"
   cp -R "$XPLORER/companion/ui" "$UI_DST"
   echo "Bundled companion UI -> $UI_DST"
+  # Stage Xplor's browser MCP server so local AI CLIs (Claude Code, etc.) can
+  # control this browser instance even when launched from a standalone .app.
+  SDK_DST="$APP/Contents/Resources/sdk"
+  mkdir -p "$SDK_DST"
+  cp "$XPLORER/sdk/xplorer_mcp.py" "$SDK_DST/xplorer_mcp.py"
+  echo "Bundled MCP server -> $SDK_DST/xplorer_mcp.py"
   # Stage Sparkle.framework into Contents/Frameworks so the auto-updater can be
   # runtime-loaded. ditto preserves the Versions/Current symlink layout (a plain
   # cp -R would mangle it and break codesigning). Must happen before signing.

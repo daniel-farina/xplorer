@@ -1,14 +1,18 @@
-// Logs page — polls GET /api/logs and renders a filterable table.
+// Logs page — polls GET /api/logs and renders a filterable, searchable table.
 (function () {
   if (typeof startThemeWatcher === 'function') startThemeWatcher();
   const body = document.getElementById('logs-body');
   const empty = document.getElementById('logs-empty');
   const sourceSel = document.getElementById('log-source');
+  const searchInput = document.getElementById('log-search');
+  const levelBar = document.getElementById('log-levels');
   const autoChk = document.getElementById('log-auto');
   const refreshBtn = document.getElementById('log-refresh');
 
-  const expanded = new Set(); // event keys with their detail row open
+  const expanded = new Set();
   let timer = null;
+  let lastEvents = [];
+  let activeLevel = '';
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
@@ -16,7 +20,6 @@
     }[c]));
   }
 
-  // ts_us = microseconds since the Windows epoch (1601). Convert to Unix ms.
   const WIN_EPOCH_UNIX_MS = 11644473600000;
   function fmtTime(tsUs) {
     if (!tsUs) return '';
@@ -31,13 +34,22 @@
   }
 
   function render(events) {
+    const q = (searchInput?.value || '').trim().toLowerCase();
+    const filtered = events.filter((e) => {
+      const level = (e.level || 'info').toLowerCase();
+      if (activeLevel && level !== activeLevel) return false;
+      if (!q) return true;
+      const hay = `${e.source || ''} ${e.event || ''} ${e.message || ''} ${e.app_id || ''} ${e.detail || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
     body.innerHTML = '';
-    if (!events.length) {
+    if (!filtered.length) {
       empty.hidden = false;
       return;
     }
     empty.hidden = true;
-    events.forEach((e, i) => {
+    filtered.forEach((e, i) => {
       const key = keyOf(e, i);
       const detail = e.detail || '';
       const tr = document.createElement('tr');
@@ -57,7 +69,7 @@
       if (detail) {
         tr.addEventListener('click', () => {
           if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
-          refresh();
+          render(lastEvents);
         });
       }
       body.appendChild(tr);
@@ -77,8 +89,9 @@
     try {
       const r = await fetch(`/api/logs${qs ? '?' + qs : ''}`, { cache: 'no-store' });
       const data = await r.json();
-      render(Array.isArray(data.events) ? data.events : []);
-    } catch (e) {
+      lastEvents = Array.isArray(data.events) ? data.events : [];
+      render(lastEvents);
+    } catch {
       // leave the last good render in place on transient errors
     }
   }
@@ -91,6 +104,17 @@
     if (timer) { clearInterval(timer); timer = null; }
   }
 
+  levelBar?.querySelectorAll('[data-level]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeLevel = btn.dataset.level || '';
+      levelBar.querySelectorAll('[data-level]').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      render(lastEvents);
+    });
+  });
+
+  searchInput?.addEventListener('input', () => render(lastEvents));
   sourceSel.addEventListener('change', refresh);
   refreshBtn.addEventListener('click', refresh);
   autoChk.addEventListener('change', startTimer);

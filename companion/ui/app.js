@@ -33,29 +33,46 @@ async function api(path, opts = {}) {
 
 // Shown in a chat with no messages. Each suggestion sends as-is.
 const EMPTY_SUGGESTIONS = [
-  'Summarize this page',
-  'Organize my tabs',
-  'Open tabs about today\'s top tech news',
-  'What can you do in Xplor?',
+  {
+    text: 'Summarize this page',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+  },
+  {
+    text: 'Organize my tabs',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+  },
+  {
+    text: 'Open tabs about today\'s top tech news',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>',
+  },
+  {
+    text: 'What can you do in Xplor?',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>',
+  },
 ];
 
 function renderEmptyState() {
   const wrap = document.createElement('div');
   wrap.className = 'chat-empty';
-  wrap.innerHTML = '<p class="chat-empty__title">Ask Grok</p>' +
-    '<p class="chat-empty__sub">It can read this page, open and organize tabs, and search the web.</p>' +
+  wrap.innerHTML =
+    '<div class="chat-empty__badge" aria-hidden="true">' +
+      '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><path d="M9 9 L23 23 M23 9 L9 23"/></svg>' +
+    '</div>' +
+    '<p class="chat-empty__title">Ask Grok</p>' +
+    '<p class="chat-empty__sub">Page-aware assistant — read tabs, organize folders, and search live.</p>' +
     '<div class="chat-empty__list"></div>';
   const list = wrap.querySelector('.chat-empty__list');
-  for (const text of EMPTY_SUGGESTIONS) {
+  for (const item of EMPTY_SUGGESTIONS) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'chat-empty__item';
-    b.textContent = text;
+    b.innerHTML = item.icon + '<span></span>';
+    b.querySelector('span').textContent = item.text;
     b.addEventListener('click', () => {
       const input = document.getElementById('input');
       const form = document.getElementById('composer');
       if (!input || !form) return;
-      input.value = text;
+      input.value = item.text;
       form.requestSubmit();
     });
     list.appendChild(b);
@@ -146,7 +163,7 @@ function renderConvList() {
     if (c.kind === 'app') {
       const tag = document.createElement('span');
       tag.className = 'conv-app-tag';
-      tag.textContent = '\u{1F527}';
+      tag.textContent = 'App';
       tag.title = 'App build';
       li.appendChild(tag);
     }
@@ -346,11 +363,19 @@ function usableModel(id) {
 }
 
 // Header, input hint and empty state name the assistant behind the model.
+function assistantNameForModel(model) {
+  if (isLocalCliModel(model)) return modelLabel(model, models) || 'Local CLI';
+  if (/^claude-/.test(model || '')) return 'Claude';
+  return 'Grok';
+}
+
 function syncAssistantName() {
-  const name = /^claude-/.test(activeModel || '') ? 'Claude' : 'Grok';
+  const name = assistantNameForModel(activeModel);
   const title = document.getElementById('chat-title');
-  if (title && (title.textContent === 'Grok' || title.textContent === 'Claude')) {
+  if (title && (!title.dataset.customTitle || title.dataset.assistantTitle === '1' ||
+      title.textContent === 'Grok' || title.textContent === 'Claude')) {
     title.textContent = name;
+    title.dataset.assistantTitle = '1';
   }
   if (input) input.placeholder = `Ask ${name} to browse, organize tabs…`;
   const empty = document.querySelector('.chat-empty__title');
@@ -773,14 +798,17 @@ async function sendMessage(text, { retry = false, convId = activeId } = {}) {
   if (!text || !convId) return;
   const conv = conversations.find((c) => c.id === convId);
   if (!conv) return;
+
+  const model = getConvModel(convId) || activeModel;
+  const needsGrokGate = !isLocalCliModel(model) && !/^claude-/.test(model || '');
+
   if (!retry && conv.kind !== 'app' && wantsCreateApp(text)) {
-    if (!(await ensureGrokReady())) return;  // Grok Build needs the CLI
+    if (needsGrokGate && !(await ensureGrokReady())) return;
     return startAppFromChat(text, convId);
   }
   if (isRunning(convId)) { enqueueMessage(convId, text); if (convId === activeId) input.value = ''; return; }
-  if (!(await ensureGrokReady())) return;
+  if (needsGrokGate && !(await ensureGrokReady())) return;
 
-  const model = getConvModel(convId) || activeModel;
   persistConvModel(convId, model);
 
   if (!retry) {
@@ -789,7 +817,8 @@ async function sendMessage(text, { retry = false, convId = activeId } = {}) {
     if (convId === activeId) input.value = '';
   }
 
-  const st = { aborter: new AbortController(), running: true, reply: '', status: `${/^claude-/.test(model || '') ? 'Claude' : 'Grok'} is thinking…`, thinking: '', error: null, model, lastEventAt: Date.now() };
+  const assistantName = assistantNameForModel(model);
+  const st = { aborter: new AbortController(), running: true, reply: '', status: `${assistantName} is thinking…`, thinking: '', error: null, model, lastEventAt: Date.now() };
   streams[convId] = st;
   if (convId === activeId) { renderMessages(conv); setComposerRunning(); }
   updateActiveBadge();
@@ -801,12 +830,13 @@ async function sendMessage(text, { retry = false, convId = activeId } = {}) {
     const url = appBuild
       ? '/api/apps/' + conv.app_id + '/build/stream'
       : '/api/conversations/' + convId + '/message/stream';
+    const reqBody = appBuild
+      ? (isLocalCliModel(model) ? { message: text, model } : { message: text })
+      : { message: text, model };
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      // App builds run the grok CLI, whose model names differ from chat's.
-      // Leave the model out so the CLI uses its own default.
-      body: JSON.stringify(appBuild ? { message: text } : { message: text, model }),
+      body: JSON.stringify(reqBody),
       signal: st.aborter.signal,
     });
     if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err.error || res.statusText); }
@@ -846,7 +876,7 @@ async function sendMessage(text, { retry = false, convId = activeId } = {}) {
       }
     }
     if (reply.trim()) { conv.messages.push({ role: 'assistant', content: reply, model }); delete streams[convId]; }
-    else { throw new Error('empty response from Grok'); }
+    else { throw new Error(`empty response from ${assistantName}`); }
   } catch (e) {
     if (e.name === 'AbortError' && st.stalled) {
       st.error = { msg: 'No response from Grok for 6 minutes — the Grok service may be temporarily unavailable. Try again in a bit.', text };
@@ -1423,9 +1453,9 @@ window.addEventListener('storage', (e) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') consumePendingApp();
 });
-// Settings > AI Providers can hide a provider; follow it without a reload.
+// Settings > AI Providers can hide or modify providers; follow changes live.
 window.addEventListener('storage', async (e) => {
-  if (e.key !== HIDDEN_PROVIDERS_KEY) return;
+  if (e.key !== HIDDEN_PROVIDERS_KEY && e.key !== CLI_PROVIDERS_SYNC_KEY) return;
   models = visibleModels(await fetchModels());
   activeModel = usableModel(activeModel);
   populateModelSelect(modelSelect, models, activeModel, { manage: true });

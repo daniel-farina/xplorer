@@ -41,16 +41,37 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function renderProgress(step) {
+  const idx = Math.max(0, STEPS.indexOf(step));
+  const prog = document.getElementById('wizard-progress');
+  const counter = document.getElementById('wizard-counter');
+  const back = document.getElementById('wizard-back');
+  if (prog) {
+    prog.setAttribute('aria-valuenow', String(idx + 1));
+    prog.innerHTML = STEPS.map((_, i) =>
+      `<span class="wizard-dot${i < idx ? ' done' : ''}${i === idx ? ' active' : ''}"></span>`
+    ).join('');
+  }
+  if (counter) counter.textContent = `${idx + 1} / ${STEPS.length}`;
+  if (back) back.hidden = idx === 0;
+}
+
 function show(step) {
   if (!STEPS.includes(step)) step = 'intro';
   state.step = step;
   document.querySelectorAll('.step').forEach((el) => {
     el.classList.toggle('hidden', el.dataset.step !== step);
   });
+  renderProgress(step);
   if (step === 'account') refreshAccount();
   if (step === 'import') loadBrowsers();
   if (step === 'default') prepareDefault();
 }
+
+document.getElementById('wizard-back')?.addEventListener('click', () => {
+  const idx = STEPS.indexOf(state.step);
+  if (idx > 0) show(STEPS[idx - 1]);
+});
 
 function setError(id, message) {
   const el = document.getElementById(id);

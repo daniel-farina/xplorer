@@ -1,249 +1,394 @@
-/* Xplor shared polish layer.
-   Loaded last on every companion page so buttons, cards, inputs, headings and
-   empty states look the same on Settings, Apps, Schedules, Logs and Search.
-   Page stylesheets keep layout; this file owns the look. */
+/* Xplor shared polish layer — loaded last on every companion page.
+   Owns unified workspace navigation, typography, buttons, cards, inputs,
+   focus rings, scrollbars, and subtle motion across all surfaces. */
 
-:root,
-html[data-theme="light"] {
-  --border: rgba(0, 0, 0, 0.09);
-  --border-strong: rgba(0, 0, 0, 0.16);
-  --surface: #f6f6f7;
-  --surface-elevated: #efeff1;
-  --text: #111113;
-  --text-secondary: #6b6b73;
-  --input-bg: #ffffff;
-  --focus: rgba(0, 0, 0, 0.14);
-  --radius-sm: 8px;
-  --radius: 10px;
-  --radius-lg: 14px;
-}
-
-html[data-theme="dark"] {
-  --bg: #0b0b0c;
-  --border: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --surface: #151517;
-  --surface-elevated: #1c1c1f;
-  --text: #f3f3f5;
-  --text-secondary: #9c9ca5;
-  --input-bg: #111113;
-  --focus: rgba(255, 255, 255, 0.18);
-  --radius-sm: 8px;
-  --radius: 10px;
-  --radius-lg: 14px;
-}
-
-@media (prefers-color-scheme: dark) {
-  html:not([data-theme]) {
-    --bg: #0b0b0c;
-    --border: rgba(255, 255, 255, 0.09);
-    --border-strong: rgba(255, 255, 255, 0.18);
-    --surface: #151517;
-    --surface-elevated: #1c1c1f;
-    --text: #f3f3f5;
-    --text-secondary: #9c9ca5;
-    --input-bg: #111113;
-    --focus: rgba(255, 255, 255, 0.18);
-  }
-}
-
-/* Component display rules below (inline-flex buttons) would otherwise
-   override the hidden attribute and show buttons that should be gone. */
 [hidden] { display: none !important; }
 
-html { scrollbar-gutter: stable; }
+html {
+  scrollbar-gutter: stable;
+  -webkit-text-size-adjust: 100%;
+}
 
 html, body {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
 
-/* ---- Page headers: one type scale everywhere ---- */
+/* Custom whisper-thin scrollbars */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); background-clip: padding-box; }
+
+/* ---- Unified Xplor Workspace Bar (full-tab companion pages only) ---- */
+.xpl-ws-bar {
+  position: sticky;
+  top: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 52px;
+  padding: 0 20px;
+  background: var(--glass);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--highlight-inset);
+  flex: none;
+}
+
+.xpl-ws-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+  color: var(--text);
+  font-weight: 650;
+  font-size: 14px;
+  letter-spacing: -0.02em;
+  padding: 5px 8px 5px 5px;
+  border-radius: var(--radius-sm);
+  transition: background 0.14s ease;
+}
+.xpl-ws-brand:hover { background: var(--accent-soft); }
+.xpl-ws-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--button-bg);
+  color: var(--button-text);
+  box-shadow: var(--shadow-sm);
+}
+.xpl-ws-brand-mark svg { width: 13px; height: 13px; }
+
+.xpl-ws-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--highlight-inset);
+}
+
+.xpl-ws-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.xpl-ws-link svg { width: 14px; height: 14px; opacity: 0.78; flex: none; }
+.xpl-ws-link:hover { color: var(--text); background: var(--accent-soft); }
+.xpl-ws-link:hover svg { opacity: 1; }
+.xpl-ws-link.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border);
+}
+.xpl-ws-link.active svg { opacity: 1; color: var(--signal); }
+
+.xpl-ws-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 72px;
+  justify-content: flex-end;
+}
+
+/* Hide workspace bar inside the narrow 440px side panel; hide stray "Back to chat"
+   links on full-width browser tabs where the workspace bar owns navigation. */
+@media (max-width: 560px) {
+  .xpl-ws-bar { display: none !important; }
+}
+@media (min-width: 561px) {
+  .settings-back,
+  .sched-back-btn { display: none !important; }
+}
+
+/* ---- Page headers: one crisp type scale everywhere ---- */
 .settings-head h1,
 .apps-hero h1,
 .logs-head h1,
 .sched-shell h1,
 .settings-page h1 {
-  font-size: 26px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  font-size: 28px;
+  font-weight: 680;
+  letter-spacing: -0.028em;
+  line-height: 1.18;
   margin: 0 0 6px;
+  color: var(--text);
 }
 .settings-head p,
 .apps-hero p,
 .logs-head p,
 .sched-placeholder p {
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--text-secondary);
-  max-width: 62ch;
+  max-width: 64ch;
+  margin: 0 0 22px;
 }
 
-/* ---- Cards: white on white with a hairline, not grey slabs ---- */
+/* ---- Cards: crisp layered surfaces with subtle depth ---- */
 .settings-card,
 .logs-table-wrap,
 .sched-list-col {
-  background: var(--bg);
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  box-shadow: none;
+  box-shadow: var(--shadow-sm), var(--highlight-inset);
 }
-.settings-card { padding: 20px 22px; }
+.settings-card {
+  padding: 20px 22px;
+  margin-bottom: 14px;
+  transition: border-color 0.16s ease;
+}
 .settings-card h2 {
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 14.5px;
+  font-weight: 620;
+  letter-spacing: -0.014em;
   margin: 0 0 6px;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .settings-hint,
 .settings-card > p {
   font-size: 13px;
   color: var(--text-secondary);
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
-/* ---- Settings navigation: quiet list, no boxed panel ---- */
+/* ---- Settings navigation: refined vertical rail ---- */
 .settings-sidebar {
   background: transparent;
   border: 0;
   box-shadow: none;
   padding: 0;
+  gap: 3px;
 }
 .settings-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   border-radius: var(--radius-sm);
-  font-size: 14px;
+  border: 1px solid transparent;
+  font-size: 13.5px;
   font-weight: 500;
-  padding: 7px 12px;
+  padding: 8px 12px;
   color: var(--text-secondary);
   background: transparent;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
-.settings-nav-btn:hover { background: var(--surface); color: var(--text); }
-.settings-nav-btn.active { background: var(--surface-elevated); color: var(--text); }
+.settings-nav-btn svg {
+  width: 15px;
+  height: 15px;
+  opacity: 0.72;
+  flex: none;
+}
+.settings-nav-btn:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.settings-nav-btn:hover svg { opacity: 1; }
+.settings-nav-btn.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm), var(--highlight-inset);
+}
+.settings-nav-btn.active svg { opacity: 1; color: var(--signal); }
 
-/* ---- Buttons ---- */
+/* ---- Buttons: tactile, consistent heights & focus ---- */
 .settings-btn,
 .apps-btn,
 .logs-btn,
 .apps-filter,
 .sched-back-btn {
-  height: 32px;
+  height: 34px;
   padding: 0 14px;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
-  background: var(--bg);
+  background: var(--surface);
   color: var(--text);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 520;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   white-space: nowrap;
-  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.03);
+  box-shadow: var(--shadow-sm), var(--highlight-inset);
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease, opacity 0.14s ease;
 }
-.settings-btn:hover,
+.settings-btn:hover:not(:disabled),
 .apps-btn:hover:not(:disabled),
-.logs-btn:hover,
+.logs-btn:hover:not(:disabled),
 .apps-filter:hover {
-  background: var(--surface);
+  background: var(--surface-elevated);
   border-color: var(--border-strong);
+  color: var(--text);
+}
+.settings-btn:active:not(:disabled),
+.apps-btn:active:not(:disabled),
+.logs-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.settings-btn:focus-visible,
+.apps-btn:focus-visible,
+.logs-btn:focus-visible,
+.apps-filter:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
 }
 .settings-btn-primary,
 .apps-btn.primary {
   background: var(--button-bg);
   color: var(--button-text);
-  border-color: var(--button-bg);
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
-.settings-btn-primary:hover,
+.settings-btn-primary:hover:not(:disabled),
 .apps-btn.primary:hover:not(:disabled) {
   background: var(--button-bg);
+  color: var(--button-text);
   opacity: 0.88;
 }
 .apps-btn.danger,
-.sched-btn-danger { color: #d0342c; }
+.sched-btn-danger {
+  color: var(--danger);
+  border-color: rgba(220, 38, 38, 0.25);
+}
+.apps-btn.danger:hover:not(:disabled),
+.sched-btn-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
 
-/* Filter pills: selected is filled, the rest are quiet. */
+/* Filter pills */
 .apps-filter {
-  height: 28px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 13px;
   border-radius: 999px;
   border-color: var(--border);
+  background: transparent;
   color: var(--text-secondary);
   box-shadow: none;
 }
+.apps-filter:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
 .apps-filter.active {
-  background: var(--text);
-  border-color: var(--text);
-  color: var(--bg);
+  background: var(--button-bg);
+  border-color: transparent;
+  color: var(--button-text);
+  font-weight: 600;
 }
 
-/* ---- Inputs ---- */
+/* ---- Inputs & selects ---- */
 .settings-field select,
 .settings-field input[type="text"],
 .settings-field input[type="number"],
 .settings-field input[type="url"],
+.settings-field input[type="datetime-local"],
 .settings-field textarea,
-.logs-controls select {
-  min-height: 36px;
-  border-radius: var(--radius);
+.logs-controls select,
+.logs-controls input[type="search"] {
+  min-height: 38px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background-color: var(--input-bg);
   color: var(--text);
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   padding: 0 12px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
-.settings-field textarea { padding: 10px 12px; }
+.settings-field textarea { padding: 10px 12px; line-height: 1.5; }
 .settings-field select:focus,
 .settings-field input:focus,
 .settings-field textarea:focus,
-.logs-controls select:focus {
+.logs-controls select:focus,
+.logs-controls input:focus {
   outline: none;
-  border-color: var(--text-secondary);
+  border-color: var(--signal);
   box-shadow: 0 0 0 3px var(--focus);
 }
 .settings-field label,
 .settings-field > span {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 560;
+  color: var(--text);
 }
 
 /* ---- Tables ---- */
 .logs-table th {
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  font-weight: 620;
+  letter-spacing: 0.05em;
   color: var(--text-secondary);
-  background: var(--surface);
+  background: var(--surface-elevated);
   border-bottom: 1px solid var(--border);
 }
 
-/* ---- Empty states: centred and plain, not italic ---- */
+/* ---- Empty states ---- */
 .apps-empty,
 .sched-empty,
 .logs-empty {
   font-style: normal;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: 13.5px;
 }
 .apps-empty {
-  margin-top: 48px;
-  padding: 40px 24px;
+  margin-top: 36px;
+  padding: 56px 24px;
   text-align: center;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-lg);
+  background: var(--surface);
 }
 
-/* "Back to chat" only makes sense in the side panel. In a full tab it is a
-   stray link above the title, so keep it small and quiet. */
 .settings-back,
 .sched-back-btn {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-secondary);
+  height: auto;
+  padding: 4px 8px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+}
+.settings-back:hover,
+.sched-back-btn:hover {
+  color: var(--text);
+  background: var(--accent-soft);
 }

@@ -127,6 +127,38 @@ std::string BuildFabInjectScript() {
     svg.appendChild(path);
     return svg;
   }
+  var ICONS={
+    sparkle:'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z',
+    summary:'M4 6h16M4 12h16M4 18h10',
+    check:'M20 6L9 17l-5-5',
+    explain:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zm0-6v-4m0-4h.01',
+    build:'M14.7 6.3a4 4 0 0 0-5.4 5.3L3 18v3h3l6.4-6.3a4 4 0 0 0 5.3-5.4l-2.8 2.8-2-2 2.8-2.8z',
+    edit:'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+    copy:'M8 8h12v12H8zM4 16V4h12',
+    download:'M12 3v12m-5-5l5 5 5-5M4 21h16',
+    settings:'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4 0a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z',
+    external:'M14 3h7v7M10 14L21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5'
+  };
+  function createStrokeIcon(name){
+    var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('fill','none');
+    svg.setAttribute('stroke','currentColor');
+    svg.setAttribute('stroke-width','1.9');
+    svg.setAttribute('stroke-linecap','round');
+    svg.setAttribute('stroke-linejoin','round');
+    svg.setAttribute('class','xfab-svg');
+    svg.setAttribute('aria-hidden','true');
+    var p=document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d',ICONS[name]||ICONS.sparkle);
+    svg.appendChild(p);
+    return svg;
+  }
+  function appendSep(menu){
+    var sep=document.createElement('div');
+    sep.className='xfab-sep';
+    menu.appendChild(sep);
+  }
   function appendMenuItem(menu,action,icon,label,chevron){
     var btn=document.createElement('button');
     btn.type='button';
@@ -134,7 +166,7 @@ std::string BuildFabInjectScript() {
     btn.setAttribute('data-action',action);
     var ic=document.createElement('span');
     ic.className='xfab-menu-icon'+(action==='open'?' xfab-menu-grok-mark':'');
-    ic.textContent=icon;
+    ic.appendChild(createStrokeIcon(icon));
     btn.appendChild(ic);
     var lb=document.createElement('span');
     lb.className='xfab-menu-label';
@@ -169,21 +201,23 @@ std::string BuildFabInjectScript() {
     clearNode(menu);
     var appCtx=detectAppContext();
     if(appCtx){
-      appendMenuItem(menu,'openappbuilder','\u2699','Open in builder');
-      appendMenuItem(menu,'modifyapp','\u270f','Modify app');
-      appendMenuItem(menu,'renameapp','\u270e','Rename app');
-      appendMenuItem(menu,'duplicateapp','\u2398','Duplicate app');
-      appendMenuItem(menu,'shareapp','\u29c9','Copy app link');
-      appendMenuItem(menu,'copybuilderlink','\u2699','Copy builder link');
-      appendMenuItem(menu,'exportapp','\u2b07','Export app');
+      appendMenuItem(menu,'openappbuilder','build','Open in builder');
+      appendMenuItem(menu,'modifyapp','edit','Modify app');
+      appendMenuItem(menu,'renameapp','edit','Rename app');
+      appendMenuItem(menu,'duplicateapp','copy','Duplicate app');
+      appendMenuItem(menu,'shareapp','copy','Copy app link');
+      appendMenuItem(menu,'copybuilderlink','copy','Copy builder link');
+      appendMenuItem(menu,'exportapp','download','Export app');
+      appendSep(menu);
     }
-    appendMenuItem(menu,'analyze','\u2726','Analyze with Grok');
-    appendMenuItem(menu,'summarize','\u21b3','Summarize this','\u203a');
-    appendMenuItem(menu,'factcheck','\u2713','Is this true?');
-    appendMenuItem(menu,'explain','\u2026','Explain this');
-    appendMenuItem(menu,'buildapp','\u2699','Build app from page');
-    appendMenuItem(menu,'settings','\u2699','Grok settings');
-    appendMenuItem(menu,'open','\u2726','Open in Grok');
+    appendMenuItem(menu,'analyze','sparkle','Analyze with Grok');
+    appendMenuItem(menu,'summarize','summary','Summarize this','\u203a');
+    appendMenuItem(menu,'factcheck','check','Is this true?');
+    appendMenuItem(menu,'explain','explain','Explain this');
+    appendSep(menu);
+    appendMenuItem(menu,'buildapp','build','Build app from page');
+    appendMenuItem(menu,'open','external','Open in Grok');
+    appendMenuItem(menu,'settings','settings','Xplor settings');
   }
   function buildFabButton(fab){
     if(fab.querySelector('.xfab-grok-icon'))return;
@@ -194,32 +228,38 @@ std::string BuildFabInjectScript() {
     label.textContent='Grok';
     fab.appendChild(label);
   }
-  var css='#xplorer-grok-wrap{position:fixed;bottom:20px;right:20px;z-index:2147483646;display:flex;flex-direction:column;align-items:flex-end;gap:0;font:13px/1.4 -apple-system,BlinkMacSystemFont,sans-serif}'
+  var css='#xplorer-grok-wrap{position:fixed;bottom:20px;right:20px;z-index:2147483646;display:flex;flex-direction:column;align-items:flex-end;gap:0;font:13.5px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;-webkit-font-smoothing:antialiased}'
     +'#xplorer-grok-wrap::before{content:"";position:absolute;left:0;right:0;bottom:100%%;height:12px}'
-    +'#xplorer-grok-menu{display:none;flex-direction:column;min-width:240px;margin-bottom:8px;padding:6px;background:#fff;border:1px solid #eff3f4;border-radius:16px;box-shadow:0 8px 28px rgba(15,20,25,.18);overflow:hidden}'
-    +'#xplorer-grok-menu.open{display:flex}'
-    +'.xfab-menu-item{display:flex;align-items:center;gap:12px;width:100%%;border:none;background:transparent;padding:12px 14px;text-align:left;font:inherit;font-size:15px;color:#0f1419;cursor:pointer;border-radius:10px}'
-    +'.xfab-menu-item:hover{background:#f7f9f9}'
+    +'#xplorer-grok-menu{display:none;flex-direction:column;min-width:236px;margin-bottom:10px;padding:6px;background:rgba(255,255,255,.88);-webkit-backdrop-filter:saturate(180%%) blur(22px);backdrop-filter:saturate(180%%) blur(22px);border:1px solid rgba(14,16,21,.1);border-radius:16px;box-shadow:0 16px 40px rgba(14,16,21,.16),0 2px 6px rgba(14,16,21,.06),inset 0 1px 0 rgba(255,255,255,.8);overflow:hidden}'
+    +'#xplorer-grok-menu.open{display:flex;animation:xfabPop .16s cubic-bezier(.2,.85,.25,1)}'
+    +'@keyframes xfabPop{from{opacity:0;transform:translateY(6px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}'
+    +'.xfab-sep{height:1px;margin:4px 8px;background:rgba(14,16,21,.08)}'
+    +'.xfab-menu-item{display:flex;align-items:center;gap:10px;width:100%%;border:none;background:transparent;padding:9px 11px;text-align:left;font:500 13.5px/1.3 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;color:#0e1015;cursor:pointer;border-radius:10px;transition:background .12s,color .12s}'
+    +'.xfab-menu-item:hover{background:rgba(14,16,21,.06)}'
     +'.xfab-menu-item:disabled{opacity:.5;cursor:wait}'
-    +'.xfab-menu-icon{width:20px;text-align:center;font-size:16px;color:#536471;flex-shrink:0}'
-    +'.xfab-menu-grok-mark{color:#0f1419}'
+    +'.xfab-menu-icon{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;color:#5e6370;flex-shrink:0}'
+    +'.xfab-svg{width:15px;height:15px;display:block}'
+    +'.xfab-menu-item:hover .xfab-menu-icon{color:#0284c7}'
+    +'.xfab-menu-grok-mark{color:#0e1015}'
     +'.xfab-menu-label{flex:1}'
-    +'.xfab-menu-chevron{color:#536471;font-size:14px}'
-    +'#xplorer-grok-fab{display:inline-flex;align-items:center;gap:6px;border:1px solid #cfd9de;border-radius:999px;background:#fff;color:#0f1419;padding:6px 12px 6px 10px;font:600 13px/1 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;box-shadow:0 2px 10px rgba(15,20,25,.12);transition:transform .15s,box-shadow .15s,background .15s,border-color .15s}'
-    +'#xplorer-grok-fab:hover{background:#f7f9f9;border-color:#aab8c2;transform:translateY(-1px);box-shadow:0 4px 14px rgba(15,20,25,.16)}'
+    +'.xfab-menu-chevron{color:#8c919e;font-size:14px}'
+    +'#xplorer-grok-fab{display:inline-flex;align-items:center;gap:0;border:1px solid rgba(14,16,21,.14);border-radius:999px;background:rgba(255,255,255,.86);-webkit-backdrop-filter:saturate(180%%) blur(18px);backdrop-filter:saturate(180%%) blur(18px);color:#0e1015;padding:8px;opacity:.82;font:600 13px/1 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;cursor:pointer;box-shadow:0 4px 16px rgba(14,16,21,.14),inset 0 1px 0 rgba(255,255,255,.85);transition:transform .15s,box-shadow .15s,background .15s,border-color .15s,opacity .15s,padding .16s,gap .16s}'
+    +'#xplorer-grok-wrap:hover #xplorer-grok-fab,#xplorer-grok-fab:focus-visible{opacity:1;gap:7px;padding:8px 13px 8px 10px;background:rgba(255,255,255,.96);border-color:rgba(14,16,21,.22);transform:translateY(-1px);box-shadow:0 8px 24px rgba(14,16,21,.18),inset 0 1px 0 rgba(255,255,255,.9)}'
     +'#xplorer-grok-fab:disabled{opacity:.65;cursor:wait;transform:none}'
     +'.xfab-grok-icon{width:15px;height:15px;fill:currentColor;display:block;flex-shrink:0}'
-    +'#xplorer-grok-fab{gap:0;padding:7px;opacity:.72}'
-    +'#xplorer-grok-wrap:hover #xplorer-grok-fab,#xplorer-grok-fab:focus-visible{opacity:1;gap:6px;padding:7px 12px 7px 9px}'
-    +'.xfab-label{max-width:0;overflow:hidden;white-space:nowrap;transition:max-width .15s}'
+    +'.xfab-label{max-width:0;overflow:hidden;white-space:nowrap;transition:max-width .16s ease}'
     +'#xplorer-grok-wrap:hover .xfab-label,#xplorer-grok-fab:focus-visible .xfab-label{max-width:48px}'
     +'@media (prefers-color-scheme:dark){'
-    +'#xplorer-grok-fab{background:#000;color:#fff;border-color:#2f3336;box-shadow:0 2px 12px rgba(0,0,0,.45)}'
-    +'#xplorer-grok-fab:hover{background:#16181c;border-color:#536471}'
-    +'#xplorer-grok-menu{background:#000;border-color:#2f3336;box-shadow:0 8px 28px rgba(0,0,0,.55)}'
-    +'.xfab-menu-item{color:#e7e9ea}'
-    +'.xfab-menu-item:hover{background:#16181c}'
-    +'.xfab-menu-icon,.xfab-menu-chevron,.xfab-menu-grok-mark{color:#e7e9ea}'
+    +'#xplorer-grok-fab{background:rgba(18,18,22,.82);color:#f4f4f6;border-color:rgba(255,255,255,.14);box-shadow:0 6px 20px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.08)}'
+    +'#xplorer-grok-wrap:hover #xplorer-grok-fab,#xplorer-grok-fab:focus-visible{background:rgba(26,26,32,.94);border-color:rgba(255,255,255,.24);box-shadow:0 10px 28px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.12)}'
+    +'#xplorer-grok-menu{background:rgba(18,18,22,.88);border-color:rgba(255,255,255,.12);box-shadow:0 20px 50px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.07)}'
+    +'.xfab-sep{background:rgba(255,255,255,.09)}'
+    +'.xfab-menu-item{color:#f4f4f6}'
+    +'.xfab-menu-item:hover{background:rgba(255,255,255,.08)}'
+    +'.xfab-menu-icon{color:#9a9ba6}'
+    +'.xfab-menu-item:hover .xfab-menu-icon{color:#38bdf8}'
+    +'.xfab-menu-chevron{color:#686975}'
+    +'.xfab-menu-grok-mark{color:#f4f4f6}'
     +'}';
   var state=window.__xplorerGrokFabState||(window.__xplorerGrokFabState={busy:false,pageData:null});
   function xlog(){
@@ -297,8 +337,8 @@ std::string BuildFabInjectScript() {
     }else if(fab.parentNode!==wrap){
       wrap.appendChild(fab);
     }
-    if(menu.dataset.version!=='14'){
-      menu.dataset.version='14';
+    if(menu.dataset.version!=='15'){
+      menu.dataset.version='15';
       buildMenu(menu);
       fab.dataset.wired='';
     }
@@ -307,8 +347,8 @@ std::string BuildFabInjectScript() {
     buildFabButton(fab);
     var oldPanel=document.getElementById('xplorer-grok-panel');
     if(oldPanel)oldPanel.remove();
-    if(fab.dataset.wired==='14')return;
-    fab.dataset.wired='14';
+    if(fab.dataset.wired==='15')return;
+    fab.dataset.wired='15';
     function setBusy(on){
       state.busy=on;
       fab.disabled=on;

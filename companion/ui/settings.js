@@ -8,7 +8,7 @@ const maxTurns = document.getElementById('max-turns');
 function setStatus(msg, kind = '') {
   if (!statusEl) return;
   statusEl.textContent = msg;
-  statusEl.className = 'settings-status' + (kind ? ` ${kind}` : '');
+  statusEl.className = 'settings-status settings-toast' + (kind ? ` ${kind}` : '');
 }
 
 function fillSelect(select, models, selected) {
@@ -38,6 +38,23 @@ document.getElementById('open-chrome-settings')?.addEventListener('click', () =>
   fetch('/api/open-chrome-settings', { method: 'POST' }).catch(() => {});
 });
 
+function syncThemePills(scheme) {
+  document.querySelectorAll('.theme-pill[data-scheme]').forEach((btn) => {
+    const active = btn.dataset.scheme === scheme;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+}
+
+document.querySelectorAll('.theme-pill[data-scheme]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!browserTheme) return;
+    browserTheme.value = btn.dataset.scheme;
+    syncThemePills(btn.dataset.scheme);
+    browserTheme.dispatchEvent(new Event('change'));
+  });
+});
+
 async function loadTheme() {
   try {
     const res = await fetch('/api/theme');
@@ -45,6 +62,7 @@ async function loadTheme() {
     const data = await res.json();
     if (browserTheme && data.color_scheme) {
       browserTheme.value = data.color_scheme;
+      syncThemePills(data.color_scheme);
     }
   } catch { /* ignore */ }
 }
@@ -58,10 +76,312 @@ async function init() {
   fillSelect(chatModel, models, settings.model || DEFAULT_MODEL);
   fillSelect(searchModel, models, settings.search_model || SEARCH_DEFAULT_MODEL);
   if (maxTurns) maxTurns.value = settings.max_turns || 50;
+  await loadCliProviders();
   await loadAccount();
   await loadClaude();
   await loadTheme();
 }
+
+// --------------------------------------------------------------------------
+// Pluggable Local AI CLI providers (Claude Code, Google Antigravity, Grok
+// Build CLI, OpenAI Codex, Gemini CLI, Ollama, and custom user CLIs).
+// --------------------------------------------------------------------------
+async function refreshModelsDropdown() {
+  try {
+    const models = await fetchModels();
+    fillSelect(chatModel, models, chatModel?.value || getStoredModel());
+    fillSelect(searchModel, models, searchModel?.value || getStoredSearchModel());
+  } catch { /* ignore */ }
+  try {
+    localStorage.setItem(CLI_PROVIDERS_SYNC_KEY, String(Date.now()));
+  } catch { /* ignore */ }
+}
+
+function renderCliProviders(providers) {
+  const listEl = document.getElementById('cli-providers-list');
+  if (!listEl) return;
+  const detected = (providers || []).filter((p) => p.installed).length;
+  setBadge(
+    'cli-providers-badge',
+    detected ? `${detected} detected` : 'None detected',
+    detected ? 'on' : 'off',
+  );
+  listEl.innerHTML = '';
+  if (!providers || !providers.length) {
+    const p = document.createElement('p');
+    p.className = 'settings-hint';
+    p.textContent = 'No CLI providers configured yet.';
+    listEl.appendChild(p);
+    return;
+  }
+
+  for (const p of providers) {
+    const row = document.createElement('div');
+    row.className = 'cli-row' + (p.installed ? ' installed' : ' missing') + (!p.enabled ? ' disabled' : '');
+
+    const head = document.createElement('div');
+    head.className = 'cli-row-head';
+
+    const info = document.createElement('div');
+    info.className = 'cli-meta';
+
+    const titleLine = document.createElement('div');
+    titleLine.className = 'cli-title-line';
+    const nameEl = document.createElement('strong');
+    nameEl.textContent = p.name;
+    titleLine.appendChild(nameEl);
+
+    const badge = document.createElement('span');
+    badge.className = `provider-badge ${p.installed ? 'on' : 'off'}`;
+    badge.textContent = p.installed ? 'Detected' : 'Not found';
+    titleLine.appendChild(badge);
+
+    if (!p.builtin) {
+      const tag = document.createElement('span');
+      tag.className = 'cli-custom-tag';
+      tag.textContent = 'Custom';
+      titleLine.appendChild(tag);
+    }
+    info.appendChild(titleLine);
+
+    if (p.description) {
+      const desc = document.createElement('div');
+      desc.className = 'cli-desc';
+      desc.textContent = p.description;
+      info.appendChild(desc);
+    }
+
+    const pathLine = document.createElement('div');
+    pathLine.className = 'cli-path';
+    pathLine.textContent = p.installed
+      ? p.resolved_path
+      : `Binary "${p.override_path || p.binary}" not found on PATH`;
+    info.appendChild(pathLine);
+
+    const testRes = document.createElement('div');
+    testRes.className = 'cli-test-result';
+    testRes.hidden = true;
+    info.appendChild(testRes);
+
+    const actions = document.createElement('div');
+    actions.className = 'cli-actions';
+
+    const toggleWrap = document.createElement('label');
+    toggleWrap.className = 'cli-enable-toggle';
+    toggleWrap.title = p.enabled ? 'Enabled in chat model picker' : 'Disabled in chat model picker';
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.checked = !!p.enabled;
+    toggle.addEventListener('change', async () => {
+      toggle.disabled = true;
+      try {
+        const res = await fetch('/api/cli-providers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: p.id, enabled: toggle.checked }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+        setStatus(`${p.name} ${toggle.checked ? 'enabled' : 'disabled'}`, 'ok');
+        setTimeout(() => setStatus(''), 2000);
+        renderCliProviders(data.providers);
+        await refreshModelsDropdown();
+      } catch (e) {
+        toggle.checked = !toggle.checked;
+        setStatus(e.message || 'Could not update provider', 'err');
+      } finally {
+        toggle.disabled = false;
+      }
+    });
+    const toggleLabel = document.createElement('span');
+    toggleLabel.textContent = p.enabled ? 'On' : 'Off';
+    toggleWrap.append(toggle, toggleLabel);
+    actions.appendChild(toggleWrap);
+
+    const testBtn = document.createElement('button');
+    testBtn.type = 'button';
+    testBtn.className = 'settings-btn settings-btn-sm';
+    testBtn.textContent = 'Test';
+    testBtn.addEventListener('click', async () => {
+      testBtn.disabled = true;
+      testRes.hidden = false;
+      testRes.className = 'cli-test-result';
+      testRes.textContent = 'Testing…';
+      try {
+        const res = await fetch(`/api/cli-providers/${encodeURIComponent(p.id)}/test`, {
+          method: 'POST',
+          cache: 'no-store',
+        });
+        const data = await res.json();
+        if (data.ok) {
+          testRes.className = 'cli-test-result ok';
+          testRes.textContent = `✓ ${data.version || 'Executable OK'}`;
+        } else {
+          testRes.className = 'cli-test-result err';
+          testRes.textContent = data.error || 'Not found';
+        }
+      } catch (e) {
+        testRes.className = 'cli-test-result err';
+        testRes.textContent = e.message || 'Test failed';
+      } finally {
+        testBtn.disabled = false;
+      }
+    });
+    actions.appendChild(testBtn);
+
+    const cfgBtn = document.createElement('button');
+    cfgBtn.type = 'button';
+    cfgBtn.className = 'settings-btn settings-btn-sm';
+    cfgBtn.textContent = 'Configure';
+    actions.appendChild(cfgBtn);
+
+    if (!p.builtin) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'settings-btn settings-btn-sm cli-btn-danger';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        delBtn.disabled = true;
+        try {
+          const res = await fetch(`/api/cli-providers/${encodeURIComponent(p.id)}`, {
+            method: 'DELETE',
+          });
+          const data = await res.json();
+          if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+          setStatus(`Removed ${p.name}`, 'ok');
+          setTimeout(() => setStatus(''), 2000);
+          renderCliProviders(data.providers);
+          await refreshModelsDropdown();
+        } catch (e) {
+          setStatus(e.message || 'Could not remove provider', 'err');
+          delBtn.disabled = false;
+        }
+      });
+      actions.appendChild(delBtn);
+    }
+
+    head.append(info, actions);
+    row.appendChild(head);
+
+    // Inline configuration drawer (binary path override, model flag, custom args).
+    const drawer = document.createElement('div');
+    drawer.className = 'cli-config-drawer';
+    drawer.hidden = true;
+    drawer.innerHTML =
+      '<div class="cli-form-grid">' +
+        '<label class="settings-field"><span>Binary path override</span><input type="text" data-k="override_path" placeholder="Auto-detect from PATH" autocomplete="off" spellcheck="false"></label>' +
+        '<label class="settings-field"><span>Default model (optional)</span><input type="text" data-k="default_model" placeholder="CLI default" autocomplete="off" spellcheck="false"></label>' +
+        '<label class="settings-field cli-form-span"><span>Custom args template (optional)</span><input type="text" data-k="args_template" placeholder="Leave blank for built-in flags, or use {{prompt}}" autocomplete="off" spellcheck="false"></label>' +
+      '</div>' +
+      '<div class="settings-actions"><button type="button" class="settings-btn settings-btn-sm settings-btn-primary" data-save>Save</button></div>';
+    drawer.querySelector('[data-k="override_path"]').value = p.override_path || '';
+    drawer.querySelector('[data-k="default_model"]').value = p.default_model || '';
+    drawer.querySelector('[data-k="args_template"]').value = p.args_template || '';
+
+    cfgBtn.addEventListener('click', () => {
+      drawer.hidden = !drawer.hidden;
+    });
+
+    drawer.querySelector('[data-save]').addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const payload = {
+          id: p.id,
+          override_path: drawer.querySelector('[data-k="override_path"]').value.trim(),
+          default_model: drawer.querySelector('[data-k="default_model"]').value.trim(),
+          args_template: drawer.querySelector('[data-k="args_template"]').value.trim(),
+        };
+        const res = await fetch('/api/cli-providers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+        setStatus(`Saved ${p.name}`, 'ok');
+        setTimeout(() => setStatus(''), 2000);
+        renderCliProviders(data.providers);
+        await refreshModelsDropdown();
+      } catch (e) {
+        setStatus(e.message || 'Could not save provider', 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    row.appendChild(drawer);
+    listEl.appendChild(row);
+  }
+}
+
+async function loadCliProviders() {
+  const listEl = document.getElementById('cli-providers-list');
+  if (!listEl) return;
+  try {
+    const res = await fetch('/api/cli-providers', { cache: 'no-store' });
+    if (!res.ok) throw new Error('CLI providers endpoint unavailable');
+    const data = await res.json();
+    renderCliProviders(data.providers || []);
+  } catch {
+    setBadge('cli-providers-badge', 'Unavailable', 'off');
+    listEl.innerHTML = '<p class="settings-hint">Could not load local CLI providers.</p>';
+  }
+}
+
+document.getElementById('cli-rescan')?.addEventListener('click', async () => {
+  setStatus('Scanning local CLIs…');
+  await loadCliProviders();
+  await refreshModelsDropdown();
+  setStatus('Scan complete', 'ok');
+  setTimeout(() => setStatus(''), 1800);
+});
+
+(function setupAddCliForm() {
+  const toggleBtn = document.getElementById('cli-add-toggle');
+  const form = document.getElementById('cli-add-form');
+  const cancelBtn = document.getElementById('cli-new-cancel');
+  if (!toggleBtn || !form) return;
+
+  toggleBtn.addEventListener('click', () => {
+    form.hidden = !form.hidden;
+    if (!form.hidden) document.getElementById('cli-new-name')?.focus();
+  });
+  cancelBtn?.addEventListener('click', () => {
+    form.hidden = true;
+    form.reset();
+  });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const submitBtn = document.getElementById('cli-new-submit');
+    const name = document.getElementById('cli-new-name').value.trim();
+    const binary = document.getElementById('cli-new-binary').value.trim();
+    const args_template = document.getElementById('cli-new-args').value.trim();
+    const format = document.getElementById('cli-new-format').value;
+    const default_model = document.getElementById('cli-new-model').value.trim();
+    if (!name || !binary) return;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await fetch('/api/cli-providers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, binary, args_template, format, default_model, enabled: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+      form.reset();
+      form.hidden = true;
+      renderCliProviders(data.providers);
+      await refreshModelsDropdown();
+      setStatus(`Added ${name}`, 'ok');
+      setTimeout(() => setStatus(''), 2200);
+    } catch (e) {
+      setStatus(e.message || 'Could not add CLI provider', 'err');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+})();
 
 // Claude sign-in: Anthropic's ant CLI prints a Console authorize URL (opened
 // in an Xplor tab by the gateway); the user pastes back the code it shows.
@@ -463,8 +783,11 @@ function setFavoritesStatus(msg, kind = '') {
 }
 
 function syncFavoritesAdd() {
+  const count = favoritesEditor ? favoritesEditor.children.length : 0;
   const add = document.getElementById('favorites-add');
-  if (add) add.disabled = favoritesEditor.children.length >= FAVORITES_MAX;
+  if (add) add.disabled = count >= FAVORITES_MAX;
+  const badge = document.getElementById('favorites-count');
+  if (badge) badge.textContent = `${count} / ${FAVORITES_MAX}`;
 }
 
 async function loadFavoritesEditor() {
