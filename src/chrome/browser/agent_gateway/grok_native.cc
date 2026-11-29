@@ -3106,15 +3106,30 @@ void PumpCliProviderStream(
   }
   const std::string agent_id =
       !conv_id.empty() ? ("chat:" + conv_id) : ("cli:" + provider->id);
-
+  const std::string sub_model = cli_providers::CliSubModelFromModel(model);
+  const base::FilePath ui_dir = CompanionUiDir();
+  const base::FilePath mcp_script_path =
+      cli_providers::FindMcpScriptPath(ui_dir);
+  cli_providers::EnsureProviderMcpConfigured(*provider, mcp_script_path);
   base::FilePath mcp_config_path = cli_providers::WriteEphemeralMcpConfig(
-      CompanionUiDir(), gateway_port, gateway_token, agent_id, provider->name);
+      ui_dir, gateway_port, gateway_token, agent_id,
+      sub_model.empty() ? provider->name : sub_model);
 
+  // Namespace persisted CLI session IDs as "<provider_id>:<raw_id>" so a
+  // session from Grok or another CLI is never handed to the wrong provider.
+  // Note: `agy -p` runs headless conversations that may not persist across
+  // working dirs/profiles, so for `agy` we pass conversation history cleanly
+  // via BuildCliConversationPrompt instead of `-r`.
   const bool supports_resume =
       provider->builtin &&
-      (provider->id == "claude" || provider->id == "agy" ||
-       provider->id == "grok" || provider->id == "gemini");
-  const std::string effective_sid = supports_resume ? session_id : std::string();
+      (provider->id == "claude" || provider->id == "grok" ||
+       provider->id == "gemini");
+  std::string effective_sid;
+  const std::string sid_prefix = provider->id + ":";
+  if (supports_resume && base::StartsWith(session_id, sid_prefix) &&
+      session_id.size() > sid_prefix.size()) {
+    effective_sid = session_id.substr(sid_prefix.size());
+  }
   const std::string prompt = BuildCliConversationPrompt(
       conv_id, message, rules, page_context, !effective_sid.empty());
 
@@ -3122,8 +3137,9 @@ void PumpCliProviderStream(
   std::map<std::string, std::string> child_env;
   std::string build_error;
   if (!cli_providers::BuildProviderCommand(
-          *provider, prompt, effective_sid, cwd, mcp_config_path, gateway_port,
-          gateway_token, agent_id, &cmd, &child_env, &build_error)) {
+          *provider, prompt, sub_model, effective_sid, cwd, mcp_script_path,
+          mcp_config_path, gateway_port, gateway_token, agent_id, &cmd,
+          &child_env, &build_error)) {
     if (!mcp_config_path.empty())
       base::DeleteFile(mcp_config_path);
     fail_early(build_error);
@@ -3259,7 +3275,7 @@ void PumpCliProviderStream(
   std::string buffer;
   char read_buf[4096];
   while (true) {
-    if (!IsActiveRun(conv_id)) {
+    if (!conv_id.empty() && !IsActiveRun(conv_id)) {
       process.Terminate(/*exit_code=*/0, /*wait=*/false);
       break;
     }
@@ -3355,21 +3371,32 @@ void PumpCliProviderStream(
   if (final_text.empty() && !stderr_tail.empty())
     final_text = stderr_tail;
 
+  const std::string stored_sid =
+      (!parse_state.session_id.empty() && supports_resume)
+          ? (provider->id + ":" + parse_state.session_id)
+          : std::string();
+
   if (!conv_id.empty() && !final_text.empty())
-    SaveChatAssistantReply(conv_id, final_text, parse_state.session_id);
+    SaveChatAssistantReply(conv_id, final_text, stored_sid);
   if (!app_id.empty()) {
-    OnAppBuildStreamFinished(app_id, conv_id, exit_code, parse_state.session_id,
+    OnAppBuildStreamFinished(app_id, conv_id, exit_code, stored_sid,
                              final_text, stderr_tail);
   }
 
   base::DictValue result_event;
   result_event.Set("type", "result");
   result_event.Set("model", model);
-  result_event.Set("model_label", provider->name);
-  result_event.Set("text", final_text);
-  result_event.Set("reply", final_text);
-  if (!parse_state.session_id.empty())
-    result_event.Set("sessionId", parse_state.session_id);
+  result_event.Set("model_label", ModelDisplayName(model));
+  if (kind == GrokStreamKind::kSearch) {
+    result_event.Set("answer", final_text);
+    result_event.Set("text", final_text);
+    result_event.Set("mode", "web");
+  } else {
+    result_event.Set("text", final_text);
+    result_event.Set("reply", final_text);
+  }
+  if (!stored_sid.empty())
+    result_event.Set("sessionId", stored_sid);
   std::string result_line;
   base::JSONWriter::Write(result_event, &result_line);
   result_line.push_back('\n');
@@ -3388,6 +3415,19 @@ void RunGrokSearchStream(
     std::string mode,
     std::string model,
     SearchImageInput image) {
+  if (cli_providers::IsCliModel(model)) {
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(&PumpCliProviderStream, server,
+                                  io_task_runner, connection_id, std::string(),
+                                  std::string(), std::move(query),
+                                  std::string(), std::move(model),
+                                  std::string(kChatRules), std::string(),
+                                  base::FilePath(), GrokStreamKind::kSearch));
+    return;
+  }
   base::ThreadPool::CreateSequencedTaskRunner(
       {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
@@ -3429,7 +3469,11 @@ content::WebContents* FindActiveWebContents() {
 }
 
 bool IsCompanionUrl(const GURL& url) {
-  return url.host() == "127.0.0.1" && url.port() == "9334";
+  if (url.host() != "127.0.0.1")
+    return false;
+  if (auto* gw = AgentGateway::GetInstance(); gw && gw->port() > 0)
+    return url.EffectiveIntPort() == gw->port();
+  return url.port() == "9334";
 }
 
 // Prefer a real browsing tab over the Grok Search companion page.
@@ -4647,12 +4691,21 @@ void RunGrokChatStream(
     std::string page_context = std::string()) {
   if (cli_providers::IsCliModel(model)) {
     std::string rules =
-        std::string(ChatRulesForMessage(message)) +
-        "\n\nIDENTITY: You are running inside Xplor, an AI-native web browser, "
-        "powered by the local CLI provider \"" +
+        std::string(kBrowserChatRules) +
+        "\n\nIDENTITY & BROWSER CONTROL: You are running inside Xplor, an "
+        "AI-native web browser, powered by \"" +
         ModelDisplayName(model) +
-        "\". Answer concisely and helpfully. If Xplor MCP browser tools are "
-        "available, use them when asked to inspect or control browser tabs.";
+        "\". You have FULL browser control via the connected `xplorer` MCP "
+        "server (`xplorer_tabs`, `xplorer_new_tab`, `xplorer_navigate`, "
+        "`xplorer_read_text`, `xplorer_observe`, `xplorer_click`, "
+        "`xplorer_type`, `xplorer_press`, `xplorer_screenshot`, `xplorer_eval`, "
+        "`xbrowser_bookmarks`, `xbrowser_add_bookmark`, "
+        "`xbrowser_remove_bookmark`, `xbrowser_history`, "
+        "`xbrowser_activate_tab`, `xbrowser_close_tab`, `xbrowser_group_tabs`, "
+        "`xbrowser_split_tab`, `xbrowser_get_theme`, `xbrowser_set_theme`). "
+        "When the user asks to open tabs, visit sites, organize or close tabs, "
+        "read pages, or control the browser, call those `xplorer` MCP tools "
+        "directly and immediately. Be concise.";
     base::ThreadPool::CreateSequencedTaskRunner(
         {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
@@ -5242,6 +5295,12 @@ std::string ResolveConfiguredModel(const std::string* model_override) {
 std::string ResolveAppBuildModel(const std::string* model_override) {
   if (model_override && !model_override->empty())
     return *model_override;
+  // If the user configured a Local AI CLI (e.g. Google Antigravity or Claude
+  // Code) as their default chat model, honor it for app builds too instead of
+  // forcing the grok CLI.
+  const std::string configured = GetConfiguredModel();
+  if (cli_providers::IsCliModel(configured))
+    return configured;
   // Let the grok CLI pick its default. "grok-build" is not in its model list
   // any more, and chat model names (sign-in proxy) don't exist in the CLI.
   return std::string();
@@ -5948,6 +6007,10 @@ bool GrokNative::TryHandleRequest(
     if ((model && !model->empty()) || (search_model && !search_model->empty())) {
       base::ListValue known = ListChatModels();
       auto is_known = [&known](const std::string& id) {
+        if (cli_providers::IsCliModel(id)) {
+          auto p = cli_providers::FindProvider(cli_providers::CliIdFromModel(id));
+          return p && p->installed;
+        }
         for (const base::Value& m : known) {
           const auto* md = m.GetIfDict();
           const std::string* mid = md ? md->FindString("id") : nullptr;

@@ -51,10 +51,13 @@ struct StreamParseState {
   std::string last_error;
 };
 
-// Model ID convention: "cli:<provider_id>".
+// Model ID convention: "cli:<provider_id>" (CLI default model) or
+// "cli:<provider_id>/<sub_model>" (specific model inside that CLI).
 bool IsCliModel(const std::string& model);
 std::string CliIdFromModel(const std::string& model);
-std::string ModelIdForProvider(const std::string& provider_id);
+std::string CliSubModelFromModel(const std::string& model);
+std::string ModelIdForProvider(const std::string& provider_id,
+                               const std::string& sub_model = std::string());
 std::string DisplayNameForModel(const std::string& model);
 
 // Resolves all built-in + custom providers from disk and probes binary paths.
@@ -83,6 +86,15 @@ base::ListValue ListEnabledModelEntries();
 // `#!/usr/bin/env node` work when Xplor is launched from Finder/Dock.
 std::string BuildAugmentedPath(const base::FilePath& binary_path);
 
+// Locates Xplor's bundled sdk/xplorer_mcp.py script.
+base::FilePath FindMcpScriptPath(const base::FilePath& companion_ui_dir);
+
+// Ensures Xplor's native browser MCP server ("xplorer") is registered for CLIs
+// that store MCP configs via a CLI command (e.g. `agy mcp add`, `gemini mcp
+// add`). Runs at most once per provider per browser session.
+void EnsureProviderMcpConfigured(const CliProvider& provider,
+                                 const base::FilePath& mcp_script_path);
+
 // Writes a temporary MCP config JSON pointing to Xplor's sdk/xplorer_mcp.py
 // with explicit gateway URL/token env vars. Returns empty path if xplorer_mcp.py
 // cannot be located or writing fails. Caller should delete the temp file on exit.
@@ -93,11 +105,14 @@ base::FilePath WriteEphemeralMcpConfig(const base::FilePath& companion_ui_dir,
                                        const std::string& agent_model);
 
 // Builds the executable command line and child environment for |provider|.
+// |explicit_model| overrides |provider.default_model| when non-empty.
 // Returns false and sets |error_out| if the provider binary is missing or invalid.
 bool BuildProviderCommand(const CliProvider& provider,
                           const std::string& prompt,
+                          const std::string& explicit_model,
                           const std::string& session_id,
                           const base::FilePath& cwd,
+                          const base::FilePath& mcp_script_path,
                           const base::FilePath& mcp_config_path,
                           int gateway_port,
                           const std::string& gateway_token,

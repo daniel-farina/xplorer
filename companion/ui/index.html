@@ -19,7 +19,10 @@
       <button type="button" id="conv-toggle" class="iconbtn" title="Conversations" aria-label="Show conversations" aria-expanded="false">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h12M4 17h16"/></svg>
       </button>
-      <div class="chat-bar-title" id="chat-title">Grok</div>
+      <div class="chat-bar-provider">
+        <span class="chat-bar-title" id="chat-title" hidden>Grok</span>
+        <select id="header-model-select" class="chat-provider-pill" title="Switch AI provider or model" aria-label="Switch AI provider or model"></select>
+      </div>
       <a id="chat-schedule-link" class="chat-schedule-link" href="/schedules" hidden>Task settings</a>
       <button type="button" id="active-count" class="active-count" hidden title="Chats running — open list"></button>
       <button type="button" id="chat-info-btn" class="iconbtn" title="Chat details &amp; session info" aria-label="Chat info" aria-expanded="false">

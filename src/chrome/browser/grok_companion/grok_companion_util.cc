@@ -40,6 +40,7 @@
 #include "chrome/common/webui_url_constants.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/size.h"
@@ -59,15 +60,20 @@ constexpr char kGrokSettingsFile[] = "grok_settings.json";
 constexpr char kGatewayFile[] = "gateway.json";
 
 int GatewayPort() {
-  if (auto* gw = agent_gateway::AgentGateway::GetInstance())
-    return gw->port();
+  if (auto* gw = agent_gateway::AgentGateway::GetInstance()) {
+    const int p = gw->port();
+    if (p > 0)
+      return p;
+  }
   base::FilePath gateway = xplorer_paths::Resolve(kGatewayFile);
   if (!gateway.empty()) {
     std::string json;
     if (base::ReadFileToString(gateway, &json)) {
       if (auto parsed = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC)) {
-        if (std::optional<int> port = parsed->FindInt("port"))
+        if (std::optional<int> port = parsed->FindInt("port");
+            port && *port > 0) {
           return *port;
+        }
       }
     }
   }
@@ -579,15 +585,19 @@ void RegisterGrokSidePanel(BrowserWindowInterface* browser) {
   if (!profile || !profile->IsRegularProfile())
     return;
 
-  const GURL companion_url = GetCompanionURL();
+  // Resolve GetCompanionURL() lazily when the side panel is actually opened,
+  // not once at startup: AgentGateway binds asynchronously on its IO thread
+  // (and may fall back to an ephemeral port or rebind after sleep/wake), so
+  // freezing the URL at registration time produced http://127.0.0.1:0/ or a
+  // stale port (ERR_CONNECTION_REFUSED).
   auto entry = std::make_unique<SidePanelEntry>(
       SidePanelEntry::Key(SidePanelEntry::Id::kSearchCompanion),
       base::BindRepeating(
-          [](BrowserWindowInterface* bwi, Profile* prof, GURL url,
+          [](BrowserWindowInterface* bwi, Profile* prof,
              SidePanelEntryScope& scope) {
-            return CreateGrokCompanionView(bwi, prof, scope, url);
+            return CreateGrokCompanionView(bwi, prof, scope, GetCompanionURL());
           },
-          browser, profile, companion_url),
+          browser, profile),
       base::BindRepeating([]() { return kGrokSidePanelWidth; }));
   // The Chrome "AI Mode" header is a second colored bar above the chat.
   entry->set_should_show_header(false);
@@ -631,6 +641,24 @@ void AskGrokAboutPage(content::WebContents* web_contents) {
   web_contents->GetController().LoadURLWithParams(params);
 }
 
+void EnsureLiveCompanionOnCurrentPort() {
+  content::WebContents* contents = LiveCompanionContents().get();
+  if (!contents)
+    return;
+  const GURL target = GetCompanionURL();
+  const GURL current = contents->GetLastCommittedURL();
+  const auto* entry = contents->GetController().GetLastCommittedEntry();
+  const bool is_error =
+      entry && entry->GetPageType() == content::PAGE_TYPE_ERROR;
+  const bool wrong_port =
+      current.is_valid() && current.EffectiveIntPort() != target.EffectiveIntPort();
+  if (is_error || wrong_port || !current.is_valid()) {
+    content::NavigationController::LoadURLParams params(target);
+    params.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
+    contents->GetController().LoadURLWithParams(params);
+  }
+}
+
 void ToggleGrokSidePanel(BrowserWindowInterface* browser) {
   if (!browser)
     return;
@@ -640,6 +668,7 @@ void ToggleGrokSidePanel(BrowserWindowInterface* browser) {
     return;
   ui->Toggle(SidePanelEntry::Key(SidePanelEntry::Id::kSearchCompanion),
              SidePanelOpenTrigger::kToolbarButton);
+  EnsureLiveCompanionOnCurrentPort();
 }
 
 void OpenGrokSidePanel(BrowserWindowInterface* browser) {
@@ -653,6 +682,7 @@ void OpenGrokSidePanel(BrowserWindowInterface* browser) {
   // unlike Toggle() it never closes the panel.
   ui->Show(SidePanelEntry::Key(SidePanelEntry::Id::kSearchCompanion),
            SidePanelOpenTrigger::kToolbarButton);
+  EnsureLiveCompanionOnCurrentPort();
 }
 
 void OpenGrokSidePanelAt(BrowserWindowInterface* browser,

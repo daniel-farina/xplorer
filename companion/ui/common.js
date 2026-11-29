@@ -489,9 +489,17 @@ function isLocalCliModel(model) {
   return /^cli:/.test(String(model || ''));
 }
 
+function cliIdFromModel(model) {
+  const s = String(model || '');
+  if (!s.startsWith('cli:')) return '';
+  const rest = s.slice(4);
+  const slash = rest.indexOf('/');
+  return slash >= 0 ? rest.slice(0, slash) : rest;
+}
+
 function modelProvider(m) {
   if (m.provider) return m.provider;
-  if (/^cli:/.test(m.id || '')) return 'local-cli';
+  if (/^cli:/.test(m.id || '')) return 'cli:' + cliIdFromModel(m.id);
   if (/^claude-/.test(m.id || '')) return 'claude';
   return 'grok';
 }
@@ -511,25 +519,34 @@ function setProviderHidden(provider, hidden) {
 // leave nothing to pick.
 function visibleModels(models) {
   const hidden = new Set(getHiddenProviders());
-  const shown = models.filter((m) => !hidden.has(modelProvider(m)));
+  const shown = models.filter((m) => {
+    if (isLocalCliModel(m.id) && hidden.has('local-cli')) return false;
+    return !hidden.has(modelProvider(m));
+  });
   return shown.length ? shown : models;
 }
 
-// Options grouped by provider. With {manage: true} a last entry opens
-// Settings > AI Providers.
+// Options grouped by provider (each local CLI gets its own group showing all
+// models for that CLI). With {manage: true} a last entry opens Settings.
 function populateModelSelect(select, models, selectedId, { manage = false } = {}) {
   if (!select) return;
   select.innerHTML = '';
   const groups = new Map();
+  const groupLabels = new Map();
   for (const m of models) {
     const p = modelProvider(m);
     if (!groups.has(p)) groups.set(p, []);
     groups.get(p).push(m);
+    if (m.provider_label && !groupLabels.has(p)) {
+      groupLabels.set(p, m.provider_label);
+    }
   }
   const grouped = groups.size > 1;
   for (const [provider, list] of groups) {
     const parent = grouped ? document.createElement('optgroup') : select;
-    if (grouped) parent.label = PROVIDER_NAMES[provider] || provider;
+    if (grouped) {
+      parent.label = groupLabels.get(provider) || PROVIDER_NAMES[provider] || provider;
+    }
     for (const m of list) {
       const opt = document.createElement('option');
       opt.value = m.id;

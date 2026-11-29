@@ -4,6 +4,7 @@ const convList = $('#conv-list');
 const input = $('#input');
 const sendBtn = $('#send');
 const modelSelect = $('#model-select');
+const headerModelSelect = $('#header-model-select');
 
 let conversations = [];
 let activeId = null;
@@ -59,8 +60,10 @@ function renderEmptyState() {
       '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><path d="M9 9 L23 23 M23 9 L9 23"/></svg>' +
     '</div>' +
     '<p class="chat-empty__title">Ask Grok</p>' +
-    '<p class="chat-empty__sub">Page-aware assistant — read tabs, organize folders, and search live.</p>' +
+    '<p class="chat-empty__sub">Switch providers anytime — use local AI CLIs or cloud models.</p>' +
+    '<div class="chat-provider-chips" aria-label="Quick switch AI provider"></div>' +
     '<div class="chat-empty__list"></div>';
+  renderProviderChips(wrap.querySelector('.chat-provider-chips'));
   const list = wrap.querySelector('.chat-empty__list');
   for (const item of EMPTY_SUGGESTIONS) {
     const b = document.createElement('button');
@@ -362,6 +365,75 @@ function usableModel(id) {
   return models.some((m) => m.id === stored) ? stored : models[0].id;
 }
 
+function syncAllModelSelects() {
+  populateModelSelect(modelSelect, models, activeModel, { manage: true });
+  populateModelSelect(headerModelSelect, models, activeModel, { manage: true });
+  renderProviderChips(document.querySelector('.chat-provider-chips'));
+}
+
+function renderProviderChips(container) {
+  if (!container) return;
+  container.innerHTML = '';
+  const picks = [];
+  const seenCli = new Set();
+  // One quick-switch chip per installed Local AI CLI (plus Grok / Claude).
+  for (const m of models) {
+    if (!isLocalCliModel(m.id)) continue;
+    const cid = m.cli_id || cliIdFromModel(m.id);
+    if (!cid || seenCli.has(cid)) continue;
+    seenCli.add(cid);
+    picks.push({
+      id: 'cli:' + cid,
+      cli_id: cid,
+      label: m.provider_label || m.label || cid,
+    });
+  }
+  const firstGrok = models.find((m) => modelProvider(m) === 'grok');
+  const firstClaude = models.find((m) => modelProvider(m) === 'claude');
+  if (firstClaude) picks.push({ id: firstClaude.id, label: 'Claude' });
+  if (firstGrok) picks.push({ id: firstGrok.id, label: 'Grok' });
+  if (picks.length < 2) return;
+  const activeCliId = cliIdFromModel(activeModel);
+  for (const m of picks.slice(0, 6)) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    const isActive = m.cli_id
+      ? m.cli_id === activeCliId
+      : (m.id === activeModel ||
+         (m.label === 'Grok' && modelProvider({ id: activeModel }) === 'grok'));
+    chip.className = 'chat-provider-chip' + (isActive ? ' active' : '');
+    chip.textContent = m.label || m.id;
+    chip.title = `Switch chat to ${m.label || m.id}`;
+    chip.addEventListener('click', () => switchActiveModel(m.id));
+    container.appendChild(chip);
+  }
+}
+
+async function switchActiveModel(next) {
+  if (!next) return;
+  if (next === '__manage_providers__') {
+    if (modelSelect) modelSelect.value = activeModel;
+    if (headerModelSelect) headerModelSelect.value = activeModel;
+    openProviderSettings();
+    return;
+  }
+  if (next === activeModel) return;
+  activeModel = next;
+  if (modelSelect) modelSelect.value = activeModel;
+  if (headerModelSelect) headerModelSelect.value = activeModel;
+  syncAssistantName();
+  renderProviderChips(document.querySelector('.chat-provider-chips'));
+  persistModel(activeModel);
+  try {
+    await saveSettings({ model: activeModel });
+  } catch { /* local preference still applies */ }
+  const cur = conversations.find((c) => c.id === activeId);
+  if (cur && (cur.messages?.length || 0) > 0) {
+    await newChat();
+  }
+  if (activeId) persistConvModel(activeId, activeModel);
+}
+
 // Header, input hint and empty state name the assistant behind the model.
 function assistantNameForModel(model) {
   if (isLocalCliModel(model)) return modelLabel(model, models) || 'Local CLI';
@@ -372,11 +444,12 @@ function assistantNameForModel(model) {
 function syncAssistantName() {
   const name = assistantNameForModel(activeModel);
   const title = document.getElementById('chat-title');
-  if (title && (!title.dataset.customTitle || title.dataset.assistantTitle === '1' ||
-      title.textContent === 'Grok' || title.textContent === 'Claude')) {
+  if (title) {
     title.textContent = name;
     title.dataset.assistantTitle = '1';
   }
+  if (modelSelect && modelSelect.value !== activeModel) modelSelect.value = activeModel;
+  if (headerModelSelect && headerModelSelect.value !== activeModel) headerModelSelect.value = activeModel;
   if (input) input.placeholder = `Ask ${name} to browse, organize tabs…`;
   const empty = document.querySelector('.chat-empty__title');
   if (empty) empty.textContent = `Ask ${name}`;
@@ -386,6 +459,7 @@ function selectConv(id) {
   activeId = id;
   activeModel = usableModel(getConvModel(id));
   if (modelSelect) modelSelect.value = activeModel;
+  if (headerModelSelect) headerModelSelect.value = activeModel;
   syncAssistantName();
   const conv = conversations.find((c) => c.id === id);
   renderConvList();
@@ -687,6 +761,37 @@ function appendError(convId) {
   const text = st.error.text;
   retryBtn.onclick = () => { delete streams[convId]; renderMessages(currentConv()); sendMessage(text, { retry: true, convId }); };
   actions.appendChild(retryBtn);
+
+  // Offer one-click fallback to available local AI CLIs when the active
+  // provider fails (e.g. Grok 402 quota exhausted or auth error).
+  const failedCli = cliIdFromModel(st.model);
+  const seenAltCli = new Set(failedCli ? [failedCli] : []);
+  const alts = [];
+  for (const m of models) {
+    if (!isLocalCliModel(m.id)) continue;
+    const cid = m.cli_id || cliIdFromModel(m.id);
+    if (!cid || seenAltCli.has(cid)) continue;
+    seenAltCli.add(cid);
+    alts.push({ id: 'cli:' + cid, label: m.provider_label || m.label || cid });
+    if (alts.length >= 2) break;
+  }
+  for (const alt of alts) {
+    const altBtn = document.createElement('button');
+    altBtn.type = 'button';
+    altBtn.className = 'retry-btn alt-provider-btn';
+    altBtn.textContent = `Try ${alt.label}`;
+    altBtn.onclick = () => {
+      activeModel = alt.id;
+      persistModel(activeModel);
+      persistConvModel(convId, activeModel);
+      saveSettings({ model: activeModel }).catch(() => {});
+      syncAssistantName();
+      delete streams[convId];
+      renderMessages(currentConv());
+      sendMessage(text, { retry: true, convId });
+    };
+    actions.appendChild(altBtn);
+  }
   box.appendChild(actions);
   messagesEl.appendChild(box);
 }
@@ -1300,33 +1405,12 @@ async function initModels() {
   // and the saved model truly isn't in it — and even then prefer the stored
   // model over models[0] (which is composer-fast and would silently reset it).
   activeModel = usableModel(activeModel);
-  populateModelSelect(modelSelect, models, activeModel, { manage: true });
+  syncAllModelSelects();
+  syncAssistantName();
 }
 
-modelSelect?.addEventListener('change', async () => {
-  const next = modelSelect.value;
-  if (next === '__manage_providers__') {
-    modelSelect.value = activeModel;
-    openProviderSettings();
-    return;
-  }
-  if (next === activeModel) return;
-  activeModel = next;
-  syncAssistantName();
-  persistModel(activeModel);
-  try {
-    await saveSettings({ model: activeModel });
-  } catch { /* local preference still applies */ }
-  // A grok conversation is locked to one model/agent — switching mid-chat is
-  // rejected (MODEL_SWITCH_INCOMPATIBLE_AGENT). If the current chat already has
-  // messages, start a fresh one on the newly chosen model; otherwise just apply
-  // it to the (still empty) current chat.
-  const cur = conversations.find((c) => c.id === activeId);
-  if (cur && (cur.messages?.length || 0) > 0) {
-    await newChat();
-  }
-  if (activeId) persistConvModel(activeId, activeModel);
-});
+modelSelect?.addEventListener('change', () => switchActiveModel(modelSelect.value));
+headerModelSelect?.addEventListener('change', () => switchActiveModel(headerModelSelect.value));
 
 convFilterInput?.addEventListener('input', () => {
   convFilterQuery = convFilterInput.value;
@@ -1458,6 +1542,6 @@ window.addEventListener('storage', async (e) => {
   if (e.key !== HIDDEN_PROVIDERS_KEY && e.key !== CLI_PROVIDERS_SYNC_KEY) return;
   models = visibleModels(await fetchModels());
   activeModel = usableModel(activeModel);
-  populateModelSelect(modelSelect, models, activeModel, { manage: true });
+  syncAllModelSelects();
   syncAssistantName();
 });

@@ -6,11 +6,13 @@
 #include "build/build_config.h"
 
 #if BUILDFLAG(IS_POSIX)
+#include <poll.h>
 #include <unistd.h>
 #endif
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <set>
 #include <utility>
 
@@ -27,6 +29,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/synchronization/lock.h"
+#include "base/time/time.h"
 #include "chrome/browser/agent_gateway/xplorer_paths.h"
 
 namespace agent_gateway {
@@ -912,6 +915,258 @@ base::FilePath FindXplorerMcpScript(const base::FilePath& companion_ui_dir) {
   return base::FilePath();
 }
 
+struct SubModel {
+  std::string id;
+  std::string label;
+};
+
+struct CachedSubModels {
+  base::TimeTicks fetched_at;
+  std::vector<SubModel> models;
+};
+
+base::Lock& ModelCacheLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
+std::map<std::string, CachedSubModels>& ModelCache() {
+  static base::NoDestructor<std::map<std::string, CachedSubModels>> cache;
+  return *cache;
+}
+
+base::Lock& McpRegLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
+std::set<std::string>& RegisteredMcpProviders() {
+  static base::NoDestructor<std::set<std::string>> reg;
+  return *reg;
+}
+
+void InvalidateModelCache(const std::string& provider_id) {
+  base::AutoLock lock(ModelCacheLock());
+  if (provider_id.empty())
+    ModelCache().clear();
+  else
+    ModelCache().erase(provider_id);
+}
+
+// Runs a short-lived CLI helper command (like `--version`, `agy models`,
+// `ollama list`, or `agy mcp add`) with augmented PATH and a hard deadline.
+bool RunQuickCommand(const base::CommandLine& cmd,
+                     const base::FilePath& bin,
+                     base::TimeDelta timeout,
+                     std::string* output_out,
+                     int* exit_code_out) {
+  std::string output;
+  int exit_code = -1;
+#if BUILDFLAG(IS_POSIX)
+  base::LaunchOptions opts;
+  opts.environment["PATH"] = BuildAugmentedPath(bin);
+  opts.environment["NO_COLOR"] = "1";
+  opts.environment["TERM"] = "dumb";
+  int pipe_fds[2];
+  if (pipe(pipe_fds) != 0)
+    return false;
+  opts.fds_to_remap.emplace_back(pipe_fds[1], STDOUT_FILENO);
+  opts.fds_to_remap.emplace_back(pipe_fds[1], STDERR_FILENO);
+  base::Process proc = base::LaunchProcess(cmd, opts);
+  close(pipe_fds[1]);
+  if (!proc.IsValid()) {
+    close(pipe_fds[0]);
+    return false;
+  }
+  const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
+  char buf[2048];
+  while (output.size() < 65536) {
+    base::TimeDelta rem = deadline - base::TimeTicks::Now();
+    if (rem <= base::TimeDelta()) {
+      proc.Terminate(/*exit_code=*/0, /*wait=*/false);
+      break;
+    }
+    struct pollfd pfd;
+    pfd.fd = pipe_fds[0];
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int ms = static_cast<int>(
+        std::min<int64_t>(rem.InMilliseconds(), 250));
+    int rc = poll(&pfd, 1, ms > 0 ? ms : 1);
+    if (rc > 0 && (pfd.revents & (POLLIN | POLLHUP))) {
+      ssize_t n = read(pipe_fds[0], buf, sizeof(buf));
+      if (n <= 0)
+        break;
+      output.append(buf, static_cast<size_t>(n));
+    } else if (rc < 0) {
+      break;
+    }
+  }
+  close(pipe_fds[0]);
+  base::TimeDelta wait_rem = deadline - base::TimeTicks::Now();
+  if (wait_rem < base::Milliseconds(200))
+    wait_rem = base::Milliseconds(200);
+  proc.WaitForExitWithTimeout(wait_rem, &exit_code);
+#else
+  base::GetAppOutputWithExitCode(cmd, &output, &exit_code);
+#endif
+  if (output_out)
+    *output_out = StripAnsi(output);
+  if (exit_code_out)
+    *exit_code_out = exit_code;
+  return true;
+}
+
+std::vector<SubModel> ParseAgyModelsOutput(const std::string& raw) {
+  std::vector<SubModel> out;
+  for (std::string line :
+       base::SplitString(raw, "\n", base::TRIM_WHITESPACE,
+                         base::SPLIT_WANT_NONEMPTY)) {
+    // Strip spinner prefix if a line began with "Fetching available models..."
+    if (size_t pos = line.find("Fetching available models...");
+        pos != std::string::npos) {
+      line = line.substr(pos + std::strlen("Fetching available models..."));
+      base::TrimWhitespaceASCII(line, base::TRIM_ALL, &line);
+    }
+    if (line.empty())
+      continue;
+    // Lines look like: "gemini-4-neon-high             Gemini 4 Neon (High)"
+    size_t sp = line.find_first_of(" \t");
+    if (sp == std::string::npos)
+      continue;
+    std::string id = line.substr(0, sp);
+    std::string label = line.substr(sp);
+    base::TrimWhitespaceASCII(label, base::TRIM_ALL, &label);
+    if (id.empty() || label.empty())
+      continue;
+    // Sanity check model id token (alphanumeric, -, _, ., :).
+    bool valid = true;
+    for (char c : id) {
+      if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
+            c == ':')) {
+        valid = false;
+        break;
+      }
+    }
+    if (!valid)
+      continue;
+    out.push_back({std::move(id), std::move(label)});
+  }
+  return out;
+}
+
+std::vector<SubModel> ParseOllamaListOutput(const std::string& raw) {
+  std::vector<SubModel> out;
+  bool first = true;
+  for (const std::string& line :
+       base::SplitString(raw, "\n", base::TRIM_WHITESPACE,
+                         base::SPLIT_WANT_NONEMPTY)) {
+    if (first) {
+      first = false;
+      if (base::StartsWith(line, "NAME"))
+        continue;
+    }
+    if (base::StartsWith(line, "Error:") || base::StartsWith(line, "Warning:"))
+      continue;
+    size_t sp = line.find_first_of(" \t");
+    std::string name = sp == std::string::npos ? line : line.substr(0, sp);
+    base::TrimWhitespaceASCII(name, base::TRIM_ALL, &name);
+    if (!name.empty())
+      out.push_back({name, name});
+  }
+  return out;
+}
+
+std::vector<SubModel> DiscoverSubModelsForProvider(const CliProvider& p) {
+  if (!p.installed || p.resolved_path.empty())
+    return {};
+
+  // Check 5-minute in-memory cache first.
+  {
+    base::AutoLock lock(ModelCacheLock());
+    auto it = ModelCache().find(p.id);
+    if (it != ModelCache().end() &&
+        (base::TimeTicks::Now() - it->second.fetched_at) < base::Minutes(5)) {
+      return it->second.models;
+    }
+  }
+
+  std::vector<SubModel> discovered;
+  const base::FilePath bin = base::FilePath::FromUTF8Unsafe(p.resolved_path);
+
+  if (p.id == "agy") {
+    base::CommandLine cmd(bin);
+    cmd.AppendArg("models");
+    std::string out;
+    int code = -1;
+    if (RunQuickCommand(cmd, bin, base::Seconds(6), &out, &code) && code == 0) {
+      discovered = ParseAgyModelsOutput(out);
+    }
+  } else if (p.id == "claude") {
+    discovered = {
+        {"opus", "Claude Opus"},
+        {"sonnet", "Claude Sonnet"},
+        {"haiku", "Claude Haiku"},
+    };
+  } else if (p.id == "codex") {
+    discovered = {
+        {"gpt-5.4", "GPT-5.4"},
+        {"gpt-5.3-codex", "GPT-5.3 Codex"},
+        {"gpt-5.2-codex", "GPT-5.2 Codex"},
+        {"o3", "o3"},
+    };
+  } else if (p.id == "gemini") {
+    discovered = {
+        {"gemini-2.5-pro", "Gemini 2.5 Pro"},
+        {"gemini-2.5-flash", "Gemini 2.5 Flash"},
+    };
+  } else if (p.id == "grok") {
+    discovered = {
+        {"grok-4.6", "Grok 4.6"},
+        {"grok-4.5", "Grok 4.5"},
+    };
+  } else if (p.id == "ollama") {
+    base::CommandLine cmd(bin);
+    cmd.AppendArg("list");
+    std::string out;
+    int code = -1;
+    if (RunQuickCommand(cmd, bin, base::Seconds(2), &out, &code) && code == 0) {
+      discovered = ParseOllamaListOutput(out);
+    }
+    if (discovered.empty()) {
+      const std::string fallback =
+          p.default_model.empty() ? "llama3.2" : p.default_model;
+      discovered.push_back({fallback, fallback});
+    }
+  } else if (!p.default_model.empty()) {
+    for (std::string tok :
+         base::SplitString(p.default_model, ",", base::TRIM_WHITESPACE,
+                           base::SPLIT_WANT_NONEMPTY)) {
+      discovered.push_back({tok, tok});
+    }
+  }
+
+  // Ensure user's configured default_model (if any) appears if not already listed.
+  if (p.builtin && !p.default_model.empty()) {
+    bool found = false;
+    for (const SubModel& sm : discovered) {
+      if (sm.id == p.default_model) {
+        found = true;
+        break;
+      }
+    }
+    if (!found)
+      discovered.insert(discovered.begin(), {p.default_model, p.default_model});
+  }
+
+  {
+    base::AutoLock lock(ModelCacheLock());
+    ModelCache()[p.id] = {base::TimeTicks::Now(), discovered};
+  }
+  return discovered;
+}
+
 }  // namespace
 
 bool IsCliModel(const std::string& model) {
@@ -922,20 +1177,51 @@ bool IsCliModel(const std::string& model) {
 std::string CliIdFromModel(const std::string& model) {
   if (!IsCliModel(model))
     return {};
-  return model.substr(std::char_traits<char>::length(kCliModelPrefix));
+  std::string rest =
+      model.substr(std::char_traits<char>::length(kCliModelPrefix));
+  size_t slash = rest.find('/');
+  return slash == std::string::npos ? rest : rest.substr(0, slash);
 }
 
-std::string ModelIdForProvider(const std::string& provider_id) {
-  return std::string(kCliModelPrefix) + provider_id;
+std::string CliSubModelFromModel(const std::string& model) {
+  if (!IsCliModel(model))
+    return {};
+  std::string rest =
+      model.substr(std::char_traits<char>::length(kCliModelPrefix));
+  size_t slash = rest.find('/');
+  if (slash == std::string::npos || slash + 1 >= rest.size())
+    return {};
+  return rest.substr(slash + 1);
+}
+
+std::string ModelIdForProvider(const std::string& provider_id,
+                               const std::string& sub_model) {
+  if (sub_model.empty())
+    return std::string(kCliModelPrefix) + provider_id;
+  return std::string(kCliModelPrefix) + provider_id + "/" + sub_model;
 }
 
 std::string DisplayNameForModel(const std::string& model) {
   const std::string id = CliIdFromModel(model);
   if (id.empty())
     return model;
-  if (auto p = FindProvider(id))
-    return p->name;
-  return id;
+  const std::string sub = CliSubModelFromModel(model);
+  std::optional<CliProvider> p = FindProvider(id);
+  const std::string provider_name = p ? p->name : id;
+  if (sub.empty())
+    return provider_name;
+  // Look up friendly label from cached sub-models if available.
+  {
+    base::AutoLock lock(ModelCacheLock());
+    auto it = ModelCache().find(id);
+    if (it != ModelCache().end()) {
+      for (const SubModel& sm : it->second.models) {
+        if (sm.id == sub)
+          return sm.label + " (" + provider_name + ")";
+      }
+    }
+  }
+  return sub + " (" + provider_name + ")";
 }
 
 std::vector<CliProvider> LoadAllProviders() {
@@ -1047,6 +1333,7 @@ base::DictValue UpsertProviderFromDict(const base::DictValue& body) {
   }
 
   SaveConfigLocked(cfg);
+  InvalidateModelCache(id);
 
   std::vector<CliProvider> all = LoadAllProvidersLocked(cfg);
   base::ListValue list;
@@ -1096,6 +1383,7 @@ base::DictValue RemoveCustomProvider(const std::string& id) {
     return err;
   }
   SaveConfigLocked(cfg);
+  InvalidateModelCache(id);
   base::ListValue list;
   for (const CliProvider& p : LoadAllProvidersLocked(cfg))
     list.Append(ProviderToDict(p));
@@ -1176,12 +1464,29 @@ base::ListValue ListEnabledModelEntries() {
   for (const CliProvider& p : LoadAllProviders()) {
     if (!p.installed || !p.enabled)
       continue;
-    base::DictValue m;
-    m.Set("id", ModelIdForProvider(p.id));
-    m.Set("label", p.name);
-    m.Set("provider", "local-cli");
-    m.Set("cli_id", p.id);
-    models.Append(std::move(m));
+    const std::string group_id = ModelIdForProvider(p.id);
+    const std::vector<SubModel> subs = DiscoverSubModelsForProvider(p);
+    // Always include the CLI default entry first inside its own provider group.
+    {
+      base::DictValue m;
+      m.Set("id", group_id);
+      m.Set("label", subs.empty() ? p.name : (p.name + " (Default)"));
+      m.Set("provider", group_id);
+      m.Set("provider_label", p.name);
+      m.Set("cli_id", p.id);
+      m.Set("sub_model", "");
+      models.Append(std::move(m));
+    }
+    for (const SubModel& sm : subs) {
+      base::DictValue m;
+      m.Set("id", ModelIdForProvider(p.id, sm.id));
+      m.Set("label", sm.label);
+      m.Set("provider", group_id);
+      m.Set("provider_label", p.name);
+      m.Set("cli_id", p.id);
+      m.Set("sub_model", sm.id);
+      models.Append(std::move(m));
+    }
   }
   return models;
 }
@@ -1203,6 +1508,44 @@ std::string BuildAugmentedPath(const base::FilePath& binary_path) {
 #else
   return base::JoinString(parts, ":");
 #endif
+}
+
+base::FilePath FindMcpScriptPath(const base::FilePath& companion_ui_dir) {
+  return FindXplorerMcpScript(companion_ui_dir);
+}
+
+void EnsureProviderMcpConfigured(const CliProvider& provider,
+                                 const base::FilePath& mcp_script_path) {
+  if (!provider.installed || provider.resolved_path.empty() ||
+      mcp_script_path.empty()) {
+    return;
+  }
+  if (provider.id != "agy" && provider.id != "gemini")
+    return;
+
+  const std::string key = provider.id + ":" + mcp_script_path.AsUTF8Unsafe();
+  {
+    base::AutoLock lock(McpRegLock());
+    if (RegisteredMcpProviders().count(key))
+      return;
+  }
+
+  const base::FilePath bin =
+      base::FilePath::FromUTF8Unsafe(provider.resolved_path);
+  base::CommandLine cmd(bin);
+  cmd.AppendArg("mcp");
+  cmd.AppendArg("add");
+  cmd.AppendArg("xplorer");
+  cmd.AppendArg("python3");
+  cmd.AppendArgPath(mcp_script_path);
+
+  std::string out;
+  int exit_code = -1;
+  RunQuickCommand(cmd, bin, base::Seconds(5), &out, &exit_code);
+  if (exit_code == 0) {
+    base::AutoLock lock(McpRegLock());
+    RegisteredMcpProviders().insert(key);
+  }
 }
 
 base::FilePath WriteEphemeralMcpConfig(const base::FilePath& companion_ui_dir,
@@ -1255,8 +1598,10 @@ base::FilePath WriteEphemeralMcpConfig(const base::FilePath& companion_ui_dir,
 
 bool BuildProviderCommand(const CliProvider& provider,
                           const std::string& prompt,
+                          const std::string& explicit_model,
                           const std::string& session_id,
                           const base::FilePath& cwd,
+                          const base::FilePath& mcp_script_path,
                           const base::FilePath& mcp_config_path,
                           int gateway_port,
                           const std::string& gateway_token,
@@ -1271,6 +1616,9 @@ bool BuildProviderCommand(const CliProvider& provider,
     }
     return false;
   }
+
+  const std::string effective_model =
+      !explicit_model.empty() ? explicit_model : provider.default_model;
 
   const base::FilePath bin =
       base::FilePath::FromUTF8Unsafe(provider.resolved_path);
@@ -1290,7 +1638,8 @@ bool BuildProviderCommand(const CliProvider& provider,
       (*env_out)["XPLORER_TOKEN"] = gateway_token;
     if (!agent_id.empty())
       (*env_out)["XPLORER_AGENT_ID"] = agent_id;
-    (*env_out)["XPLORER_AGENT_MODEL"] = provider.name;
+    (*env_out)["XPLORER_AGENT_MODEL"] =
+        effective_model.empty() ? provider.name : effective_model;
   }
 
   // If the provider has an explicit custom args template (custom providers or
@@ -1303,7 +1652,7 @@ bool BuildProviderCommand(const CliProvider& provider,
         continue;
       if (tok == "{{cwd}}" && cwd.empty())
         continue;
-      if (tok == "{{model}}" && provider.default_model.empty())
+      if (tok == "{{model}}" && effective_model.empty())
         continue;
       if (tok == "{{mcp_config}}" && mcp_config_path.empty())
         continue;
@@ -1313,8 +1662,7 @@ bool BuildProviderCommand(const CliProvider& provider,
       base::ReplaceSubstringsAfterOffset(&tok, 0, "{{session_id}}", session_id);
       base::ReplaceSubstringsAfterOffset(&tok, 0, "{{cwd}}",
                                          cwd.AsUTF8Unsafe());
-      base::ReplaceSubstringsAfterOffset(&tok, 0, "{{model}}",
-                                         provider.default_model);
+      base::ReplaceSubstringsAfterOffset(&tok, 0, "{{model}}", effective_model);
       base::ReplaceSubstringsAfterOffset(&tok, 0, "{{mcp_config}}",
                                          mcp_config_path.AsUTF8Unsafe());
       cmd.AppendArg(tok);
@@ -1333,9 +1681,9 @@ bool BuildProviderCommand(const CliProvider& provider,
     cmd.AppendArg("stream-json");
     cmd.AppendArg("--verbose");
     cmd.AppendArg("--dangerously-skip-permissions");
-    if (!provider.default_model.empty()) {
+    if (!effective_model.empty()) {
       cmd.AppendArg("--model");
-      cmd.AppendArg(provider.default_model);
+      cmd.AppendArg(effective_model);
     }
     if (!mcp_config_path.empty()) {
       cmd.AppendArg("--mcp-config");
@@ -1351,9 +1699,9 @@ bool BuildProviderCommand(const CliProvider& provider,
     cmd.AppendArg("--output-format");
     cmd.AppendArg("stream-json");
     cmd.AppendArg("--dangerously-skip-permissions");
-    if (!provider.default_model.empty()) {
+    if (!effective_model.empty()) {
       cmd.AppendArg("--model");
-      cmd.AppendArg(provider.default_model);
+      cmd.AppendArg(effective_model);
     }
     if (!session_id.empty()) {
       cmd.AppendArg("-r");
@@ -1365,9 +1713,9 @@ bool BuildProviderCommand(const CliProvider& provider,
     cmd.AppendArg("--output-format");
     cmd.AppendArg("streaming-json");
     cmd.AppendArg("--always-approve");
-    if (!provider.default_model.empty()) {
+    if (!effective_model.empty()) {
       cmd.AppendArg("--model");
-      cmd.AppendArg(provider.default_model);
+      cmd.AppendArg(effective_model);
     }
     if (!cwd.empty()) {
       cmd.AppendArg("--cwd");
@@ -1383,13 +1731,25 @@ bool BuildProviderCommand(const CliProvider& provider,
     cmd.AppendArg("--sandbox");
     cmd.AppendArg("workspace-write");
     cmd.AppendArg("--skip-git-repo-check");
+    if (!mcp_script_path.empty()) {
+      // Inject Xplor's native browser MCP server per-session via TOML config
+      // overrides so Codex gets full browser control without mutating global
+      // config.
+      std::string escaped = mcp_script_path.AsUTF8Unsafe();
+      base::ReplaceSubstringsAfterOffset(&escaped, 0, "\\", "\\\\");
+      base::ReplaceSubstringsAfterOffset(&escaped, 0, "\"", "\\\"");
+      cmd.AppendArg("-c");
+      cmd.AppendArg("mcp_servers.xplorer.command=\"python3\"");
+      cmd.AppendArg("-c");
+      cmd.AppendArg("mcp_servers.xplorer.args=[\"" + escaped + "\"]");
+    }
     if (!cwd.empty()) {
       cmd.AppendArg("-C");
       cmd.AppendArgPath(cwd);
     }
-    if (!provider.default_model.empty()) {
+    if (!effective_model.empty()) {
       cmd.AppendArg("--model");
-      cmd.AppendArg(provider.default_model);
+      cmd.AppendArg(effective_model);
     }
     cmd.AppendArg(prompt);
   } else if (provider.id == "gemini") {
@@ -1398,9 +1758,9 @@ bool BuildProviderCommand(const CliProvider& provider,
     cmd.AppendArg("--output-format");
     cmd.AppendArg("stream-json");
     cmd.AppendArg("--yolo");
-    if (!provider.default_model.empty()) {
+    if (!effective_model.empty()) {
       cmd.AppendArg("-m");
-      cmd.AppendArg(provider.default_model);
+      cmd.AppendArg(effective_model);
     }
     if (!session_id.empty()) {
       cmd.AppendArg("-r");
@@ -1408,8 +1768,7 @@ bool BuildProviderCommand(const CliProvider& provider,
     }
   } else if (provider.id == "ollama") {
     cmd.AppendArg("run");
-    cmd.AppendArg(provider.default_model.empty() ? "llama3.2"
-                                                 : provider.default_model);
+    cmd.AppendArg(effective_model.empty() ? "llama3.2" : effective_model);
     cmd.AppendArg(prompt);
   } else {
     cmd.AppendArg(prompt);

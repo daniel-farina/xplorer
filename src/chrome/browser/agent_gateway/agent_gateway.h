@@ -4,6 +4,7 @@
 #ifndef CHROME_BROWSER_AGENT_GATEWAY_AGENT_GATEWAY_H_
 #define CHROME_BROWSER_AGENT_GATEWAY_AGENT_GATEWAY_H_
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -74,7 +75,7 @@ class AgentGateway : public net::HttpServer::Delegate,
   AgentGateway& operator=(const AgentGateway&) = delete;
   ~AgentGateway() override;
 
-  int port() const { return port_; }
+  int port() const { return port_.load(std::memory_order_acquire); }
   const std::string& token() const { return token_; }
 
   // net::HttpServer::Delegate:
@@ -130,7 +131,8 @@ class AgentGateway : public net::HttpServer::Delegate,
   std::unique_ptr<net::HttpServer> server_;
   std::map<int, std::unique_ptr<AgentSession>> ws_sessions_;
   Metrics metrics_;
-  int port_ = 0;
+  std::atomic<int> port_{0};
+  int preferred_port_ = 0;
   std::string token_;
   base::WeakPtrFactory<AgentGateway> weak_factory_{this};
 };

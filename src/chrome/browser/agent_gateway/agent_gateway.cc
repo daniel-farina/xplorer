@@ -84,7 +84,7 @@ AgentGateway* AgentGateway::GetInstance() {
   return g_instance;
 }
 
-AgentGateway::AgentGateway(int port) : port_(port) {
+AgentGateway::AgentGateway(int port) : preferred_port_(port) {
   token_ = base::Base64Encode(base::RandBytesAsVector(24));
 
   // Persist the token so local agents can authenticate without flags.
@@ -183,9 +183,13 @@ void AgentGateway::RebindServer() {
 
   auto socket = std::make_unique<net::TCPServerSocket>(nullptr,
                                                        net::NetLogSource());
-  // Try the CURRENT port first to keep the gateway URL stable across rebinds.
-  // port_ is the default on first start and the live port on a re-bind.
-  if (socket->ListenWithAddressAndPort("127.0.0.1", port_, kBacklog) !=
+  // Try the CURRENT/preferred port first to keep the gateway URL stable across
+  // rebinds. Only publish port_ AFTER ListenWithAddressAndPort succeeds so the
+  // UI thread never freezes an unbound or stale port during startup.
+  const int cur = port_.load(std::memory_order_relaxed);
+  const int target_port =
+      cur > 0 ? cur : (preferred_port_ > 0 ? preferred_port_ : kDefaultPort);
+  if (socket->ListenWithAddressAndPort("127.0.0.1", target_port, kBacklog) !=
       net::OK) {
     // Port taken (another Xplorer instance, or the old fd not yet released):
     // fall back to ephemeral. gateway.json is rewritten below so agents pick
@@ -194,9 +198,10 @@ void AgentGateway::RebindServer() {
   }
   net::IPEndPoint addr;
   socket->GetLocalAddress(&addr);
-  port_ = addr.port();
+  const int bound_port = addr.port();
+  port_.store(bound_port, std::memory_order_release);
   server_ = std::make_unique<net::HttpServer>(std::move(socket), this);
-  VLOG(1) << "AgentGateway listening on 127.0.0.1:" << port_;
+  VLOG(1) << "AgentGateway listening on 127.0.0.1:" << bound_port;
 
   // Write a FIXED discovery file so any agent finds the gateway without
   // knowing the profile path or branding. This is the canonical way to
@@ -206,21 +211,21 @@ void AgentGateway::RebindServer() {
   base::FilePath dir = xplorer_paths::DataDir();
   if (!dir.empty()) {
     base::DictValue d;
-    d.Set("port", port_);
+    d.Set("port", bound_port);
     d.Set("token", token_);
-    d.Set("url", "http://127.0.0.1:" + base::NumberToString(port_));
+    d.Set("url", "http://127.0.0.1:" + base::NumberToString(bound_port));
     d.Set("cdp_url", "ws://127.0.0.1:9333");
     d.Set("companion_url",
-          "http://127.0.0.1:" + base::NumberToString(port_));
+          "http://127.0.0.1:" + base::NumberToString(bound_port));
     std::string json;
     base::JSONWriter::Write(d, &json);
     base::WriteFile(dir.AppendASCII("gateway.json"), json);
   }
-  WriteCompanionDiscovery(port_);
+  WriteCompanionDiscovery(bound_port);
 }
 
 void AgentGateway::StartServerOnIOThread(int port) {
-  port_ = port ? port : kDefaultPort;
+  preferred_port_ = port ? port : kDefaultPort;
 
   // Create the socket + server + discovery files. Factored into RebindServer()
   // so the sleep/wake OnResume() path can re-run exactly this after the
@@ -404,7 +409,7 @@ void AgentGateway::OnHttpRequest(int connection_id,
   }
 
   // Native Grok UI + search/chat API (no auth — localhost browser UI only).
-  if (GrokNative::TryHandleRequest(connection_id, info, server_.get(), port_,
+  if (GrokNative::TryHandleRequest(connection_id, info, server_.get(), port(),
                                    server_thread_->task_runner()))
     return;
 
@@ -504,7 +509,7 @@ void AgentGateway::RouteRequest(int connection_id,
         base::Seconds(1));
     base::DictValue d;
     d.Set("ok", true);
-    d.Set("port", port_);
+    d.Set("port", port());
     std::move(reply).Run(std::move(d));
     return;
   }
