@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Configure and build Xplorer on Windows.
 
@@ -82,6 +82,12 @@ try {
     robocopy (Join-Path $Xplorer "companion\ui") (Join-Path $outPath "companion\ui") /E /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed staging companion\ui for installer (exit $LASTEXITCODE)" }
     $global:LASTEXITCODE = 0
+    $sdkSrc = Join-Path $Xplorer "sdk\xplorer_mcp.py"
+    if (Test-Path $sdkSrc) {
+      $sdkOut = Join-Path $outPath "sdk"
+      New-Item -ItemType Directory -Force -Path $sdkOut | Out-Null
+      Copy-Item $sdkSrc (Join-Path $sdkOut "xplorer_mcp.py") -Force
+    }
     Write-Host "autoninja -C out\$OutDir mini_installer ..."
     & autoninja -C "out\$OutDir" mini_installer
     if ($LASTEXITCODE -ne 0) { throw "autoninja mini_installer failed (exit $LASTEXITCODE)" }

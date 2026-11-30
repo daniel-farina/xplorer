@@ -4149,8 +4149,9 @@ def legacy_main(src: Path):
             chrome_release,
             "chrome_proxy.exe: %(ChromeDir)s\\\n",
             "chrome_proxy.exe: %(ChromeDir)s\\\n"
-            "# XPLORER: companion UI in the version dir (gateway UiDir/DIR_MODULE).\n"
-            "companion\\ui\\*.*: %(VersionDir)s\\companion\\ui\\\n",
+            "# XPLORER: companion UI & MCP bridge in the version dir (DIR_MODULE).\n"
+            "companion\\ui\\*.*: %(VersionDir)s\\companion\\ui\\\n"
+            "sdk\\xplorer_mcp.py: %(VersionDir)s\\sdk\\\n",
         )
 
     print("Integration edits applied.")

@@ -895,18 +895,19 @@ void ParseGeminiJson(const base::DictValue& dict,
 base::FilePath FindXplorerMcpScript(const base::FilePath& companion_ui_dir) {
   std::vector<base::FilePath> candidates;
   if (!companion_ui_dir.empty()) {
-    // Dev checkout: companion/ui -> ../../sdk/xplorer_mcp.py
+    // Dev checkout / bundled layout: <root>/companion/ui -> <root>/sdk/xplorer_mcp.py
+    base::FilePath root = companion_ui_dir.DirName().DirName();
     candidates.push_back(
-        companion_ui_dir.DirName().DirName().AppendASCII("sdk/xplorer_mcp.py"));
-    // Bundled Resources: Contents/Resources/companion/ui ->
-    // Contents/Resources/sdk/xplorer_mcp.py
-    candidates.push_back(
-        companion_ui_dir.DirName().DirName().AppendASCII("xplorer_mcp.py"));
+        root.AppendASCII("sdk").AppendASCII("xplorer_mcp.py"));
+    candidates.push_back(root.AppendASCII("xplorer_mcp.py"));
   }
   base::FilePath home = HomeDir();
   if (!home.empty()) {
-    candidates.push_back(home.AppendASCII(".xplorer/sdk/xplorer_mcp.py"));
-    candidates.push_back(home.AppendASCII(".xplorer/xplorer_mcp.py"));
+    candidates.push_back(home.AppendASCII(".xplorer")
+                             .AppendASCII("sdk")
+                             .AppendASCII("xplorer_mcp.py"));
+    candidates.push_back(
+        home.AppendASCII(".xplorer").AppendASCII("xplorer_mcp.py"));
   }
   for (const base::FilePath& c : candidates) {
     if (!c.empty() && base::PathExists(c))
