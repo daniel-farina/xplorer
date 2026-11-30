@@ -1422,33 +1422,7 @@ base::DictValue TestProvider(const std::string& id) {
   // GUI launch.
   std::string output;
   int exit_code = -1;
-#if BUILDFLAG(IS_POSIX)
-  base::LaunchOptions opts;
-  opts.environment["PATH"] = BuildAugmentedPath(bin);
-  int pipe_fds[2];
-  if (pipe(pipe_fds) == 0) {
-    opts.fds_to_remap.emplace_back(pipe_fds[1], STDOUT_FILENO);
-    opts.fds_to_remap.emplace_back(pipe_fds[1], STDERR_FILENO);
-    base::Process proc = base::LaunchProcess(cmd, opts);
-    close(pipe_fds[1]);
-    if (proc.IsValid()) {
-      char buf[1024];
-      ssize_t n = 0;
-      while ((n = read(pipe_fds[0], buf, sizeof(buf))) > 0 &&
-             output.size() < 4096) {
-        output.append(buf, static_cast<size_t>(n));
-      }
-      proc.WaitForExitWithTimeout(base::Seconds(5), &exit_code);
-    }
-    close(pipe_fds[0]);
-  }
-#else
-  (void)bin;
-  (void)timeout;
-  base::GetAppOutputWithExitCode(cmd, &output, &exit_code);
-#endif
-
-  output = StripAnsi(output);
+  RunQuickCommand(cmd, bin, base::Seconds(5), &output, &exit_code);
   base::TrimWhitespaceASCII(output, base::TRIM_ALL, &output);
   // First non-empty line is usually the version banner.
   std::string first_line = output;
