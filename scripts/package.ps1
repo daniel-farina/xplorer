@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Package a built Xplorer (Windows) into a portable .zip + SHA-256.
 
@@ -84,6 +84,13 @@ try {
   # Bundle the companion UI beside the exe so UiDir() finds <exe_dir>\companion\ui.
   robocopy (Join-Path $Xplorer "companion\ui") (Join-Path $Root "companion\ui") /E /NFL /NDL /NJH /NJS /NP | Out-Null
   if ($LASTEXITCODE -ge 8) { throw "robocopy failed staging companion\ui (exit $LASTEXITCODE)" }
+  # Bundle Xplor's browser MCP server so local AI CLIs can control Windows Xplor too.
+  $mcpSrc = Join-Path $Xplorer "sdk\xplorer_mcp.py"
+  if (Test-Path $mcpSrc) {
+    $sdkDst = Join-Path $Root "sdk"
+    New-Item -ItemType Directory -Force -Path $sdkDst | Out-Null
+    Copy-Item $mcpSrc (Join-Path $sdkDst "xplorer_mcp.py") -Force
+  }
   # robocopy uses exit codes < 8 to signal success (1 = files copied); reset so
   # the lingering code isn't mistaken for a script failure by callers/CI.
   $global:LASTEXITCODE = 0

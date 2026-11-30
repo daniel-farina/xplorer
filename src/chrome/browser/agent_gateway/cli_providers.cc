@@ -1008,6 +1008,8 @@ bool RunQuickCommand(const base::CommandLine& cmd,
     wait_rem = base::Milliseconds(200);
   proc.WaitForExitWithTimeout(wait_rem, &exit_code);
 #else
+  (void)bin;
+  (void)timeout;
   base::GetAppOutputWithExitCode(cmd, &output, &exit_code);
 #endif
   if (output_out)
@@ -1441,6 +1443,8 @@ base::DictValue TestProvider(const std::string& id) {
     close(pipe_fds[0]);
   }
 #else
+  (void)bin;
+  (void)timeout;
   base::GetAppOutputWithExitCode(cmd, &output, &exit_code);
 #endif
 
