@@ -160,6 +160,12 @@ if [ -d "$UI_SRC" ]; then
 else
   echo "WARN: companion UI not found at $UI_SRC — UI routes will 401." >&2
 fi
+# Bundle Xplor's browser MCP server right beside companion/ so local AI CLIs
+# (Claude Code, Google Antigravity, Codex, Gemini) can control this browser.
+if [ -f "$XPLORER/sdk/xplorer_mcp.py" ]; then
+  mkdir -p "$ROOT/sdk"
+  cp -a "$XPLORER/sdk/xplorer_mcp.py" "$ROOT/sdk/xplorer_mcp.py"
+fi
 
 # --- xplorer launcher wrapper ----------------------------------------------
 # Small POSIX-sh wrapper: resolves its own real dir (following symlinks), points
