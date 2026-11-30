@@ -50,6 +50,22 @@ class BrowserApi {
   static void GetTheme(DictCallback callback);
   static void SetTheme(const std::string& color_scheme,
                        DictCallback callback);
+
+  // Unified search engine management backed by Chromium's TemplateURLService
+  // so Omnibox, chrome://settings/searchEngines, Xplor /settings, and New Tab
+  // (/search) stay 100% in sync. UI thread only.
+  static void ListSearchEngines(DictCallback callback);
+  static void SetDefaultSearchEngine(const std::string& id_or_keyword,
+                                     DictCallback callback);
+  static void AddCustomSearchEngine(const std::string& name,
+                                    const std::string& keyword,
+                                    const std::string& url_template,
+                                    bool make_default,
+                                    DictCallback callback);
+  static void DeleteCustomSearchEngine(const std::string& keyword,
+                                       DictCallback callback);
+  static void ResolveDefaultSearchUrl(const std::string& query,
+                                      DictCallback callback);
 };
 
 }  // namespace agent_gateway

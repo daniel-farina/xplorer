@@ -15,6 +15,7 @@
 #include "base/no_destructor.h"
 #include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "chrome/browser/agent_gateway/grok_native.h"
 #include "chrome/browser/agent_gateway/xplorer_paths.h"
 
@@ -160,7 +161,10 @@ bool CronMatches(const std::string& expr, const base::Time::Exploded& e) {
   const bool dom_restricted = (f_dom != "*");
   const bool dow_restricted = (f_dow != "*");
   const bool dom_ok = CronFieldMatches(f_dom, e.day_of_month, 1, 31);
-  const bool dow_ok = CronFieldMatches(f_dow, e.day_of_week, 0, 6);
+  // Accept both 0 and 7 for Sunday (standard Vixie-cron alias).
+  bool dow_ok = CronFieldMatches(f_dow, e.day_of_week, 0, 7);
+  if (!dow_ok && e.day_of_week == 0)
+    dow_ok = CronFieldMatches(f_dow, 7, 0, 7);
 
   bool day_ok;
   if (dom_restricted && dow_restricted) {
@@ -196,10 +200,11 @@ void Scheduler::Start() {
     timer_.Start(FROM_HERE, kPollInterval,
                  base::BindRepeating(&Scheduler::Poll, base::Unretained(this)));
   }
-  // Fire once immediately so jobs whose time already passed (e.g. while the
-  // browser was closed, or set to a near-past once_at) are not stranded until
-  // the first 30s tick.
-  Poll();
+  // Delay the initial poll briefly so browser UI/network finishes cold start
+  // before overdue jobs fire.
+  task_runner_->PostDelayedTask(
+      FROM_HERE, base::BindOnce(&Scheduler::Poll, base::Unretained(this)),
+      base::Seconds(5));
 }
 
 void Scheduler::Stop() {
@@ -227,6 +232,8 @@ void Scheduler::ReconcileStuckRunningJobs() {
     if (!conv_id.empty() && IsConversationRunActive(conv_id))
       continue;
     job.last_status = "failed";
+    if (!job.history.empty() && job.history[0].status == "running")
+      job.history[0].status = "failed";
     changed = true;
   }
   if (changed)
@@ -392,8 +399,9 @@ base::DictValue Scheduler::RunJobNow(const std::string& id) {
   // conversation is already active, refuse rather than racing the session store.
   // (A job with an empty target_conv_id auto-creates a conversation on dispatch,
   // so there is nothing to collide with yet — only guard a known conversation.)
-  if (!job->target_conv_id.empty() &&
-      IsConversationRunActive(job->target_conv_id)) {
+  if (job->last_status == "running" ||
+      (!job->target_conv_id.empty() &&
+       IsConversationRunActive(job->target_conv_id))) {
     base::DictValue err;
     err.Set("error", "job is already running");
     return err;
@@ -536,12 +544,28 @@ base::DictValue Scheduler::UpsertJobFromDict(const base::DictValue& body) {
     err.Set("error", "job requires a run message");
     return err;
   }
+  const bool is_cron =
+      !job.cron.empty() && job.interval_sec <= 0 && job.once_at_us <= 0;
+  if (is_cron) {
+    std::vector<std::string> f = base::SplitString(
+        job.cron, " \t", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+    if (f.size() != 5) {
+      base::DictValue err;
+      err.Set("error", "cron expression must have 5 space-separated fields");
+      return err;
+    }
+  }
   if (job.id.empty())
     job.id = "job_" + base::HexEncode(base::RandBytesAsVector(4));
 
   // Compute the initial next fire from the trigger (relative to now for
   // intervals; the absolute time for one-shots).
   ComputeNextFire(&job, base::Time::Now());
+  if (is_cron && job.enabled && job.next_fire_us == 0) {
+    base::DictValue err;
+    err.Set("error", "invalid or unsatisfiable cron expression");
+    return err;
+  }
 
   // Replace an existing job with the same id, otherwise append.
   bool replaced = false;

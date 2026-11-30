@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Settings — Xplor</title>
-  <link rel="icon" type="image/svg+xml" href="/grok-icon.svg">
+  <link rel="icon" type="image/svg+xml" href="/xplor-icon.svg">
   <link rel="stylesheet" href="/theme.css">
   <script>document.documentElement.setAttribute('data-theme',matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');</script>
   <link rel="stylesheet" href="/toolbar.css">
@@ -46,19 +46,85 @@
       <section class="settings-pane active" data-pane="general">
         <header class="settings-head">
           <h1>General</h1>
-          <p>Startup behavior, onboarding, and deeper browser engine settings.</p>
+          <p>Search engine, startup behavior, onboarding, and deeper browser engine settings.</p>
         </header>
+
+        <section class="settings-card" id="search-engine-card">
+          <h2>Search engine</h2>
+          <p class="settings-hint settings-hint-top">Applies immediately to both the address bar (omnibox) and New Tab search.</p>
+          <label class="settings-field">
+            <span>Default search engine</span>
+            <select id="default-search-engine">
+              <option value="grok">Grok</option>
+              <option value="google">Google</option>
+              <option value="duckduckgo">DuckDuckGo</option>
+              <option value="brave">Brave Search</option>
+              <option value="bing">Bing</option>
+              <option value="perplexity">Perplexity</option>
+              <option value="kagi">Kagi</option>
+              <option value="startpage">Startpage</option>
+              <option value="xplor_ai">Xplor AI</option>
+            </select>
+          </label>
+          <div id="custom-engines-list" class="cli-list" style="margin-top:10px"></div>
+          <div class="cli-add-wrap" style="margin-top:10px">
+            <button type="button" id="se-add-toggle" class="settings-btn">+ Add custom search engine</button>
+            <form id="se-add-form" class="cli-add-form" hidden>
+              <div class="cli-form-grid">
+                <label class="settings-field">
+                  <span>Name</span>
+                  <input type="text" id="se-new-name" placeholder="e.g. YouTube or GitHub" required autocomplete="off">
+                </label>
+                <label class="settings-field">
+                  <span>Keyword shortcut</span>
+                  <input type="text" id="se-new-keyword" placeholder="e.g. yt or gh" required autocomplete="off" spellcheck="false">
+                </label>
+                <label class="settings-field cli-form-span">
+                  <span>Search URL (use <code>%s</code> for query)</span>
+                  <input type="text" id="se-new-url" placeholder="https://www.youtube.com/results?search_query=%s" required autocomplete="off" spellcheck="false">
+                </label>
+              </div>
+              <label class="settings-field settings-field-check" style="margin-top:8px">
+                <input type="checkbox" id="se-new-default" checked>
+                <span>Set as default search engine</span>
+              </label>
+              <div class="settings-actions">
+                <button type="submit" id="se-new-submit" class="settings-btn settings-btn-primary">Add engine</button>
+                <button type="button" id="se-new-cancel" class="settings-btn">Cancel</button>
+              </div>
+            </form>
+          </div>
+        </section>
 
         <section class="settings-card">
           <h2>Startup &amp; Home</h2>
           <label class="settings-field">
             <span>Default home when Xplor opens a new tab</span>
             <select id="search-home">
-              <option value="web">Grok Web (New Tab search → grok.com)</option>
-              <option value="build">Grok Build (conversations + apps)</option>
+              <option value="web">New Tab Search (default)</option>
+              <option value="build">Xplor AI Chat &amp; Apps</option>
               <option value="wiki">Grokipedia</option>
             </select>
           </label>
+        </section>
+
+        <section class="settings-card" id="archive-card">
+          <div class="cli-card-head">
+            <h2>Tab Auto-Archive <span class="provider-badge" id="archive-count"></span></h2>
+            <button type="button" id="archive-clear" class="settings-btn settings-btn-sm" hidden>Clear archive</button>
+          </div>
+          <p class="settings-hint settings-hint-top">Automatically archive idle loose tabs under <b>Today</b> (pinned tabs, folders, favorites, and your active tab are never touched). You can also click <b>Tidy</b> or <b>Clear</b> in the sidebar, <b>Shift+Click</b> any link for Peek, or type <code>&gt; split</code>, <code>&gt; tidy</code>, <code>&gt; copy</code>, or <code>@google</code> in the address bar.</p>
+          <label class="settings-field">
+            <span>Auto-archive loose Today tabs after</span>
+            <select id="auto-archive-hours">
+              <option value="0">Off (keep tabs open)</option>
+              <option value="12">12 hours (Arc default)</option>
+              <option value="24">24 hours</option>
+              <option value="168">7 days</option>
+              <option value="720">30 days</option>
+            </select>
+          </label>
+          <div id="archive-list" class="cli-list" style="margin-top:10px;max-height:240px;overflow-y:auto"></div>
         </section>
 
         <section class="settings-card">
@@ -142,7 +208,7 @@
 
         <section class="settings-card" id="account-card">
           <h2>Grok <span class="provider-badge" id="grok-badge"></span></h2>
-          <p class="settings-hint settings-hint-top">Use Grok models through your Grok account. Sign-in stays inside Xplor. Required for building apps.</p>
+          <p class="settings-hint settings-hint-top">Use Grok models in chat and app building through your Grok account. Sign-in stays inside Xplor.</p>
           <p id="account-status" class="settings-hint">Checking…</p>
           <div class="settings-actions">
             <button type="button" id="account-signin" class="settings-btn settings-btn-primary" hidden>Sign in to Grok</button>
@@ -216,15 +282,15 @@
         <section class="settings-card">
           <h2>Color scheme</h2>
           <div class="theme-pills" role="radiogroup" aria-label="Color scheme">
-            <button type="button" class="theme-pill" data-scheme="system">
+            <button type="button" role="radio" aria-checked="false" class="theme-pill" data-scheme="system">
               <span class="theme-swatch theme-swatch-system" aria-hidden="true"></span>
               <span>Match system</span>
             </button>
-            <button type="button" class="theme-pill" data-scheme="light">
+            <button type="button" role="radio" aria-checked="false" class="theme-pill" data-scheme="light">
               <span class="theme-swatch theme-swatch-light" aria-hidden="true"></span>
               <span>Light</span>
             </button>
-            <button type="button" class="theme-pill" data-scheme="dark">
+            <button type="button" role="radio" aria-checked="false" class="theme-pill" data-scheme="dark">
               <span class="theme-swatch theme-swatch-dark" aria-hidden="true"></span>
               <span>Dark</span>
             </button>
@@ -237,6 +303,33 @@
               <option value="dark">Dark</option>
             </select>
           </label>
+        </section>
+
+        <section class="settings-card" id="spaces-card">
+          <div class="cli-card-head">
+            <h2>Spaces <span class="provider-badge" id="spaces-count"></span></h2>
+          </div>
+          <p class="settings-hint settings-hint-top">Create themed workspaces like Work, Personal, or Research. Switch Spaces with one click from the sidebar header or type <code>&gt; space Work</code> in the address bar.</p>
+          <div id="spaces-list" class="cli-list" style="margin-top:8px"></div>
+          <div class="cli-add-wrap" style="margin-top:10px">
+            <button type="button" id="space-add-toggle" class="settings-btn">+ New Space</button>
+            <form id="space-add-form" class="cli-add-form" hidden>
+              <div class="cli-form-grid">
+                <label class="settings-field">
+                  <span>Space name</span>
+                  <input type="text" id="space-new-name" placeholder="e.g. Work, Personal, Research" maxlength="32" required autocomplete="off">
+                </label>
+                <label class="settings-field">
+                  <span>Theme tint</span>
+                  <input type="color" id="space-new-color" value="#8CABE4" style="height:36px;padding:3px;cursor:pointer">
+                </label>
+              </div>
+              <div class="settings-actions">
+                <button type="submit" id="space-new-submit" class="settings-btn settings-btn-primary">Create &amp; switch</button>
+                <button type="button" id="space-new-cancel" class="settings-btn">Cancel</button>
+              </div>
+            </form>
+          </div>
         </section>
 
         <section class="settings-card">

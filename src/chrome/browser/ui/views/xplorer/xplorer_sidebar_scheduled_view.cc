@@ -85,13 +85,33 @@ void XplorerSidebarScheduledView::ScheduleNextRefresh(bool any_running) {
 }
 
 void XplorerSidebarScheduledView::OnJobs(base::DictValue snapshot) {
-  RemoveAllChildViews();
-
   const base::ListValue* jobs = snapshot.FindList("jobs");
   bool any_running = false;
+  std::string sig;
+  if (jobs) {
+    for (const base::Value& entry : *jobs) {
+      if (!entry.is_dict())
+        continue;
+      const base::DictValue& job = entry.GetDict();
+      const std::string* id = job.FindString("id");
+      const std::string* label = job.FindString("label");
+      const std::string* st = job.FindString("last_status");
+      const bool enabled = job.FindBool("enabled").value_or(true);
+      if (enabled && st && *st == "running")
+        any_running = true;
+      sig += (id ? *id : "") + "|" + (label ? *label : "") + "|" +
+             (st ? *st : "") + "|" + (enabled ? "1" : "0") + ";";
+    }
+  }
+  if (sig == last_snapshot_sig_ &&
+      ((!jobs || jobs->empty()) ? children().empty() : !children().empty())) {
+    ScheduleNextRefresh(any_running);
+    return;
+  }
+  last_snapshot_sig_ = std::move(sig);
+  RemoveAllChildViews();
+
   if (!jobs || jobs->empty()) {
-    // Empty state: render nothing (no header), matching how the bookmarks
-    // section stays collapsed when there is nothing to show.
     PreferredSizeChanged();
     ScheduleNextRefresh(any_running);
     return;

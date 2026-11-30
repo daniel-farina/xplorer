@@ -36,12 +36,24 @@ function applyView() {
   if (appsTitle) appsTitle.textContent = creating ? 'Create new app' : 'Apps';
   if (appsSubtitle) {
     appsSubtitle.textContent = creating
-      ? 'Describe an app for Grok to build, or import an existing app folder.'
-      : 'Build, import, and manage apps with Grok Build agents. Each app lives in its own folder with a dedicated conversation.';
+      ? 'Describe an app for Xplor AI to build, or import an existing app folder.'
+      : 'Build, import, and manage local web apps with your active AI provider (Grok or Local AI CLI). Each app lives in its own folder with a dedicated conversation.';
   }
   if (creating) {
+    const qp = new URLSearchParams(location.search);
+    const fromUrl = qp.get('from_url');
+    const fromTitle = qp.get('from_title');
+    const fromText = qp.get('from_text');
+    if (fromUrl && $('#create-prompt') && !$('#create-prompt').value.trim()) {
+      if (fromTitle && $('#create-name') && !$('#create-name').value.trim()) {
+        $('#create-name').value = fromTitle.slice(0, 48);
+      }
+      $('#create-prompt').value =
+        `Build a small interactive web app inspired by "${fromTitle || fromUrl}" (${fromUrl}).` +
+        (fromText ? `\n\nContext:\n${fromText}` : '');
+    }
     $('#create-prompt')?.focus();
-    ensureGrokReady();  // prompt to install Grok Build if it isn't set up
+    ensureGrokReady(getStoredModel());
   }
 }
 
@@ -328,9 +340,11 @@ function renderApps(data) {
   updateBulkBar(visible);
   grid.querySelectorAll('[data-modify]').forEach((btn) => {
     btn.onclick = () => {
-      const prompt = window.prompt('What should Grok change in this app?');
+      const target = lastApps.find((a) => a.id === btn.dataset.modify);
+      if (!target) return;
+      const prompt = window.prompt('What should Xplor AI change in this app?');
       if (!prompt?.trim()) return;
-      openAppBuild(btn.dataset.modify, prompt.trim());
+      openAppBuild(target.id, target.conversation_id, prompt.trim());
     };
   });
   grid.querySelectorAll('[data-delete]').forEach((btn) => {
@@ -376,7 +390,7 @@ async function refresh() {
   }
 }
 
-function openAppBuild(appId, convId, prompt) {
+async function openAppBuild(appId, convId, prompt) {
   // Hand the conv id + prompt to the persistent companion side panel (same
   // gateway origin -> shared localStorage). Write BEFORE opening the panel.
   try {
@@ -384,8 +398,10 @@ function openAppBuild(appId, convId, prompt) {
       conv: convId, prompt, ts: Date.now(),
     }));
   } catch (e) { /* ignore */ }
-  // Open (idempotent) the native side panel; it drives the build via build/stream.
-  fetch('/api/sidepanel/open', { method: 'POST' }).catch(() => {});
+  // Await side-panel open before navigating so the request isn't aborted.
+  try {
+    await fetch('/api/sidepanel/open', { method: 'POST', keepalive: true });
+  } catch (e) { /* ignore */ }
   // This tab shows the canvas-only live preview (in-page chat hidden).
   window.location.href = `/app?id=${encodeURIComponent(appId)}&nochat=1`;
 }
@@ -401,7 +417,7 @@ createBtn.onclick = async () => {
   const prompt = $('#create-prompt').value.trim();
   const name = $('#create-name').value.trim();
   if (!prompt) return;
-  if (!(await ensureGrokReady())) return;  // Grok Build required to build apps
+  if (!(await ensureGrokReady(getStoredModel()))) return;
   createBtn.disabled = true;
   try {
     const r = await fetch('/api/apps', {
@@ -414,8 +430,7 @@ createBtn.onclick = async () => {
     $('#create-prompt').value = '';
     $('#create-name').value = '';
     if (data.app?.id) {
-      // Side panel drives the build; this tab shows the canvas only.
-      openAppBuild(data.app.id, data.app.conversation_id, prompt);
+      await openAppBuild(data.app.id, data.app.conversation_id, prompt);
       return;
     }
     goToView('/apps');
@@ -567,5 +582,17 @@ document.addEventListener('click', (e) => {
 mountGrokToolbar({ pageHome: 'build' });
 startThemeWatcher();
 applyView();
-refresh();
-setInterval(refresh, 2000);
+let appsPollBusy = false;
+async function pollAppsTick() {
+  if (document.visibilityState !== 'visible' || appsPollBusy) return;
+  appsPollBusy = true;
+  try { await refresh(); } finally { appsPollBusy = false; }
+}
+pollAppsTick();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') pollAppsTick();
+});
+setInterval(() => {
+  const anyBuilding = lastApps.some((a) => a.status === 'building');
+  if (anyBuilding || !isNewView()) pollAppsTick();
+}, 4000);

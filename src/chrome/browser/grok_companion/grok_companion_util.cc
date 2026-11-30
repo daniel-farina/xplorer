@@ -18,6 +18,8 @@
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/synchronization/lock.h"
+#include "base/time/time.h"
 #include "base/base64.h"
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/agent_gateway/agent_gateway.h"
@@ -27,6 +29,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -42,6 +45,7 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/views/controls/webview/webview.h"
@@ -106,8 +110,13 @@ void SaveGrokSettings(const base::DictValue& settings) {
     return;
   base::CreateDirectory(path.DirName());
   std::string json;
-  if (base::JSONWriter::Write(settings, &json))
-    base::WriteFile(path, json);
+  if (base::JSONWriter::Write(settings, &json)) {
+    base::FilePath tmp = path.AddExtensionASCII("tmp");
+    if (base::WriteFile(tmp, json))
+      base::ReplaceFile(tmp, path, nullptr);
+    else
+      base::WriteFile(path, json);
+  }
 }
 
 // The side-panel companion hosts an http page in a raw views::WebView.
@@ -296,10 +305,11 @@ void MarkWelcomeCompleted() {
 GURL GetStartupHomeURL() {
   if (!HasCompletedWelcome())
     return GetWelcomeURL();
-  // XPLORER: new tabs / startup / tab-restore always land on /search, regardless
-  // of the Web/Wiki/Build toggle. GetDefaultSearchHomeURL() stays untouched
-  // (shared with OpenGrokSearchPage + the omnibox/NTP chip, which honor the
-  // toggle).
+  const std::string mode = GetSearchHomeMode();
+  if (mode == kSearchHomeBuild)
+    return GetCompanionURL();
+  if (mode == kSearchHomeWiki)
+    return GURL(kGrokWikiHomeURL);
   return GetSearchURL();
 }
 
@@ -323,6 +333,8 @@ std::string GetSearchHomeMode() {
       return kSearchHomeWeb;
     if (*mode == kSearchHomeWiki)
       return kSearchHomeWiki;
+    if (*mode == kSearchHomeBuild)
+      return kSearchHomeBuild;
   }
   return kSearchHomeWeb;
 }
@@ -336,6 +348,13 @@ void SetSearchHomeMode(const std::string& mode) {
     saved = kSearchHomeWiki;
   settings.Set("search_home", saved);
   SaveGrokSettings(settings);
+}
+
+bool HasBookmarksSeeded() {
+  base::DictValue settings = LoadGrokSettings();
+  if (settings.FindBool("bookmarks_seeded").value_or(false))
+    return true;
+  return settings.FindList("bookmarks") != nullptr;
 }
 
 std::vector<base::DictValue> GetBookmarkConfigs() {
@@ -433,12 +452,24 @@ void SetPinnedAppConfigs(const std::vector<base::DictValue>& apps) {
   NotifyOnboardingChanged();
 }
 
+namespace {
+bool SameFavoriteUrl(const GURL& a, const GURL& b) {
+  if (!a.is_valid() || !b.is_valid())
+    return false;
+  if (a.host() != b.host())
+    return false;
+  if (a.host() == "127.0.0.1" || a.host() == "localhost" || a.host() == "[::1]")
+    return a.port() == b.port() && a.path() == b.path();
+  return true;
+}
+}  // namespace
+
 bool IsFavoriteUrl(const GURL& url) {
   if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS())
     return false;
   for (const base::DictValue& app : GetPinnedAppConfigs()) {
     const std::string* existing = app.FindString("url");
-    if (existing && GURL(*existing).host() == url.host())
+    if (existing && SameFavoriteUrl(GURL(*existing), url))
       return true;
   }
   return false;
@@ -452,7 +483,7 @@ void ToggleFavorite(const GURL& url, const std::u16string& title) {
   bool removed = false;
   for (base::DictValue& app : apps) {
     const std::string* existing = app.FindString("url");
-    if (existing && GURL(*existing).host() == url.host()) {
+    if (existing && SameFavoriteUrl(GURL(*existing), url)) {
       removed = true;
       continue;
     }
@@ -484,6 +515,18 @@ std::string GetSpaceName() {
 void SetThemeColor(const std::string& hex) {
   base::DictValue settings = LoadGrokSettings();
   settings.Set("theme_color", hex);
+  if (base::ListValue* list = settings.FindList("spaces")) {
+    const std::string* active_id = settings.FindString("active_space_id");
+    for (base::Value& item : *list) {
+      if (auto* d = item.GetIfDict()) {
+        const std::string* sid = d->FindString("id");
+        if (sid && active_id && *sid == *active_id) {
+          d->Set("color", hex);
+          break;
+        }
+      }
+    }
+  }
   SaveGrokSettings(settings);
   NotifyOnboardingChanged();
 }
@@ -491,8 +534,343 @@ void SetThemeColor(const std::string& hex) {
 void SetSpaceName(const std::string& name) {
   base::DictValue settings = LoadGrokSettings();
   settings.Set("space_name", name);
+  if (base::ListValue* list = settings.FindList("spaces")) {
+    const std::string* active_id = settings.FindString("active_space_id");
+    for (base::Value& item : *list) {
+      if (auto* d = item.GetIfDict()) {
+        const std::string* sid = d->FindString("id");
+        if (sid && active_id && *sid == *active_id) {
+          d->Set("name", name);
+          break;
+        }
+      }
+    }
+  }
   SaveGrokSettings(settings);
   NotifyOnboardingChanged();
+}
+
+namespace {
+
+bool IsValidHexColor(const std::string& hex) {
+  if (hex.size() != 7 || hex[0] != '#')
+    return false;
+  for (size_t i = 1; i < 7; ++i) {
+    if (!base::IsHexDigit(hex[i]))
+      return false;
+  }
+  return true;
+}
+
+std::string SanitizeSpaceName(const std::string& raw) {
+  std::string trimmed;
+  base::TrimWhitespaceASCII(raw, base::TRIM_ALL, &trimmed);
+  if (trimmed.empty())
+    return "Space";
+  if (trimmed.size() > 32)
+    trimmed.resize(32);
+  return trimmed;
+}
+
+std::vector<SpaceConfig> ReadSpacesFromDict(const base::DictValue& settings) {
+  std::vector<SpaceConfig> out;
+  if (const base::ListValue* list = settings.FindList("spaces")) {
+    for (const base::Value& v : *list) {
+      const base::DictValue* d = v.GetIfDict();
+      if (!d)
+        continue;
+      const std::string* id = d->FindString("id");
+      const std::string* name = d->FindString("name");
+      const std::string* color = d->FindString("color");
+      if (!id || id->empty())
+        continue;
+      SpaceConfig sc;
+      sc.id = *id;
+      sc.name = name && !name->empty() ? *name : "Space";
+      sc.color = (color && IsValidHexColor(*color)) ? *color : std::string();
+      out.push_back(std::move(sc));
+      if (out.size() >= 12)
+        break;
+    }
+  }
+  if (out.empty()) {
+    SpaceConfig def;
+    def.id = "default";
+    const std::string* sname = settings.FindString("space_name");
+    def.name = sname && !sname->empty() ? *sname : "Xplor";
+    const std::string* scolor = settings.FindString("theme_color");
+    def.color = (scolor && IsValidHexColor(*scolor)) ? *scolor : std::string();
+    out.push_back(std::move(def));
+  }
+  return out;
+}
+
+void WriteSpacesToDict(base::DictValue& settings,
+                       const std::vector<SpaceConfig>& spaces) {
+  base::ListValue list;
+  for (const SpaceConfig& s : spaces) {
+    base::DictValue d;
+    d.Set("id", s.id);
+    d.Set("name", s.name);
+    d.Set("color", s.color);
+    list.Append(std::move(d));
+  }
+  settings.Set("spaces", std::move(list));
+}
+
+base::Lock& ArchiveLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
+base::FilePath ArchiveFilePath() {
+  return xplorer_paths::Resolve("archived_tabs.json");
+}
+
+base::ListValue LoadArchivedTabsLocked() {
+  base::FilePath path = ArchiveFilePath();
+  if (path.empty())
+    return base::ListValue();
+  std::string json;
+  if (!base::ReadFileToString(path, &json))
+    return base::ListValue();
+  auto parsed = base::JSONReader::ReadList(json, base::JSON_PARSE_RFC);
+  return parsed ? std::move(*parsed) : base::ListValue();
+}
+
+void SaveArchivedTabsLocked(const base::ListValue& list) {
+  base::FilePath path = ArchiveFilePath();
+  if (path.empty())
+    return;
+  base::CreateDirectory(path.DirName());
+  std::string json;
+  if (base::JSONWriter::Write(list, &json)) {
+    base::FilePath tmp = path.AddExtensionASCII("tmp");
+    if (base::WriteFile(tmp, json))
+      base::ReplaceFile(tmp, path, nullptr);
+    else
+      base::WriteFile(path, json);
+  }
+}
+
+void NotifyOnboardingOnUI() {
+  if (content::BrowserThread::CurrentlyOn(content::BrowserThread::UI)) {
+    NotifyOnboardingChanged();
+  } else {
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE, base::BindOnce(&NotifyOnboardingChanged));
+  }
+}
+
+}  // namespace
+
+std::vector<SpaceConfig> GetSpaces() {
+  return ReadSpacesFromDict(LoadGrokSettings());
+}
+
+std::string GetActiveSpaceId() {
+  base::DictValue settings = LoadGrokSettings();
+  auto spaces = ReadSpacesFromDict(settings);
+  if (const std::string* active = settings.FindString("active_space_id")) {
+    for (const auto& s : spaces) {
+      if (s.id == *active)
+        return s.id;
+    }
+  }
+  return spaces.front().id;
+}
+
+SpaceConfig GetActiveSpace() {
+  base::DictValue settings = LoadGrokSettings();
+  auto spaces = ReadSpacesFromDict(settings);
+  const std::string* active = settings.FindString("active_space_id");
+  if (active) {
+    for (const auto& s : spaces) {
+      if (s.id == *active)
+        return s;
+    }
+  }
+  return spaces.front();
+}
+
+bool SetActiveSpace(const std::string& space_id) {
+  base::DictValue settings = LoadGrokSettings();
+  auto spaces = ReadSpacesFromDict(settings);
+  const SpaceConfig* found = nullptr;
+  for (const auto& s : spaces) {
+    if (s.id == space_id) {
+      found = &s;
+      break;
+    }
+  }
+  if (!found)
+    return false;
+  WriteSpacesToDict(settings, spaces);
+  settings.Set("active_space_id", found->id);
+  settings.Set("space_name", found->name);
+  settings.Set("theme_color", found->color);
+  SaveGrokSettings(settings);
+  NotifyOnboardingOnUI();
+  return true;
+}
+
+std::string UpsertSpace(const std::string& id,
+                        const std::string& name,
+                        const std::string& color) {
+  base::DictValue settings = LoadGrokSettings();
+  auto spaces = ReadSpacesFromDict(settings);
+  const std::string clean_name = SanitizeSpaceName(name);
+  const std::string clean_color =
+      IsValidHexColor(color) ? color : std::string();
+  std::string target_id = id;
+  bool updated = false;
+  if (!target_id.empty()) {
+    for (auto& s : spaces) {
+      if (s.id == target_id) {
+        s.name = clean_name;
+        s.color = clean_color;
+        updated = true;
+        break;
+      }
+    }
+  }
+  if (!updated) {
+    if (spaces.size() >= 12)
+      return std::string();
+    if (target_id.empty()) {
+      target_id = "space_" +
+                  base::NumberToString(
+                      base::Time::Now().InMillisecondsSinceUnixEpoch());
+    }
+    spaces.push_back(SpaceConfig{target_id, clean_name, clean_color});
+  }
+  const std::string* active = settings.FindString("active_space_id");
+  if (!active || active->empty())
+    settings.Set("active_space_id", spaces.front().id);
+  if (active && *active == target_id) {
+    settings.Set("space_name", clean_name);
+    settings.Set("theme_color", clean_color);
+  }
+  WriteSpacesToDict(settings, spaces);
+  SaveGrokSettings(settings);
+  NotifyOnboardingOnUI();
+  return target_id;
+}
+
+bool DeleteSpace(const std::string& space_id) {
+  base::DictValue settings = LoadGrokSettings();
+  auto spaces = ReadSpacesFromDict(settings);
+  if (spaces.size() <= 1)
+    return false;
+  std::vector<SpaceConfig> kept;
+  bool removed = false;
+  for (auto& s : spaces) {
+    if (s.id == space_id) {
+      removed = true;
+      continue;
+    }
+    kept.push_back(std::move(s));
+  }
+  if (!removed || kept.empty())
+    return false;
+  WriteSpacesToDict(settings, kept);
+  const std::string* active = settings.FindString("active_space_id");
+  if (!active || *active == space_id) {
+    settings.Set("active_space_id", kept.front().id);
+    settings.Set("space_name", kept.front().name);
+    settings.Set("theme_color", kept.front().color);
+  }
+  SaveGrokSettings(settings);
+  NotifyOnboardingOnUI();
+  return true;
+}
+
+int GetAutoArchiveHours() {
+  base::DictValue settings = LoadGrokSettings();
+  int hours = settings.FindInt("auto_archive_hours").value_or(0);
+  if (hours == 0 || hours == 12 || hours == 24 || hours == 168 || hours == 720)
+    return hours;
+  return 0;
+}
+
+void SetAutoArchiveHours(int hours) {
+  int valid = 0;
+  if (hours == 12 || hours == 24 || hours == 168 || hours == 720)
+    valid = hours;
+  base::DictValue settings = LoadGrokSettings();
+  settings.Set("auto_archive_hours", valid);
+  SaveGrokSettings(settings);
+}
+
+base::ListValue GetArchivedTabs() {
+  base::AutoLock lock(ArchiveLock());
+  return LoadArchivedTabsLocked();
+}
+
+void RecordArchivedTab(const std::string& title, const std::string& url) {
+  GURL gurl(url);
+  if (!gurl.is_valid() || !gurl.SchemeIsHTTPOrHTTPS())
+    return;
+  base::AutoLock lock(ArchiveLock());
+  base::ListValue existing = LoadArchivedTabsLocked();
+  base::ListValue updated;
+  base::DictValue entry;
+  const int64_t now_ms = base::Time::Now().InMillisecondsSinceUnixEpoch();
+  entry.Set("id", "arc_" + base::NumberToString(now_ms) + "_" +
+                      base::NumberToString(existing.size()));
+  entry.Set("title", title.empty() ? std::string(gurl.host()) : title);
+  entry.Set("url", gurl.spec());
+  entry.Set("archived_at", static_cast<double>(now_ms));
+  updated.Append(std::move(entry));
+  for (base::Value& item : existing) {
+    if (updated.size() >= 200)
+      break;
+    const base::DictValue* d = item.GetIfDict();
+    if (!d)
+      continue;
+    const std::string* prev_url = d->FindString("url");
+    if (prev_url && *prev_url == gurl.spec())
+      continue;
+    updated.Append(std::move(item));
+  }
+  SaveArchivedTabsLocked(updated);
+}
+
+bool RemoveArchivedTab(const std::string& id,
+                       std::string* out_url,
+                       std::string* out_title) {
+  base::AutoLock lock(ArchiveLock());
+  base::ListValue existing = LoadArchivedTabsLocked();
+  base::ListValue kept;
+  bool found = false;
+  for (base::Value& item : existing) {
+    const base::DictValue* d = item.GetIfDict();
+    if (d) {
+      const std::string* eid = d->FindString("id");
+      if (eid && *eid == id) {
+        found = true;
+        if (out_url) {
+          const std::string* u = d->FindString("url");
+          *out_url = u ? *u : std::string();
+        }
+        if (out_title) {
+          const std::string* t = d->FindString("title");
+          *out_title = t ? *t : std::string();
+        }
+        continue;
+      }
+    }
+    kept.Append(std::move(item));
+  }
+  if (!found)
+    return false;
+  SaveArchivedTabsLocked(kept);
+  return true;
+}
+
+void ClearArchivedTabs() {
+  base::AutoLock lock(ArchiveLock());
+  SaveArchivedTabsLocked(base::ListValue());
 }
 
 base::CallbackListSubscription AddOnboardingChangedCallback(
@@ -711,17 +1089,14 @@ namespace {
 // successful selection it writes the region PNG (base64) to a one-shot pending
 // file the sidebar reads via GET /api/pending-image, and opens the Grok side
 // panel to run the vision search. On cancel/navigate it just cleans up.
-class GrokRegionCapture {
+class GrokRegionCapture : public content::WebContentsObserver {
  public:
-  // One drag-select at a time: a rapid second trigger (double-clicked button /
-  // menu while an overlay is up) would stack a second ScreenshotFlow overlay on
-  // the tab. The flag flips back in OnCaptured (select/escape/navigate all land
-  // there).
   static bool active_;
 
   GrokRegionCapture(BrowserWindowInterface* browser,
                     content::WebContents* web_contents)
-      : browser_(browser),
+      : content::WebContentsObserver(web_contents),
+        browser_session_id_(browser ? browser->GetSessionID().id() : -1),
         flow_(std::make_unique<image_editor::ScreenshotFlow>(web_contents)) {
     active_ = true;
     flow_->Start(base::BindOnce(&GrokRegionCapture::OnCaptured,
@@ -729,6 +1104,12 @@ class GrokRegionCapture {
   }
   GrokRegionCapture(const GrokRegionCapture&) = delete;
   GrokRegionCapture& operator=(const GrokRegionCapture&) = delete;
+
+  void WebContentsDestroyed() override {
+    active_ = false;
+    flow_.reset();
+    delete this;
+  }
 
  private:
   void OnCaptured(const image_editor::ScreenshotCaptureResult& result) {
@@ -743,12 +1124,15 @@ class GrokRegionCapture {
         base::CreateDirectory(f.DirName());
         base::WriteFile(f, base::Base64Encode(*png));
       }
-      // Open (or re-show) the panel WITHOUT navigating: a reload would kill any
-      // in-flight image-search stream already running in the page (only the
-      // newest search would survive). The chat page polls /api/pending-image
-      // and picks this capture up. Only navigate when the panel is parked on a
-      // different page (e.g. /schedules), where no poller runs.
-      OpenGrokSidePanel(browser_);
+      BrowserWindowInterface* live_browser = nullptr;
+      for (BrowserWindowInterface* b : GetAllBrowserWindowInterfaces()) {
+        if (b && b->GetSessionID().id() == browser_session_id_) {
+          live_browser = b;
+          break;
+        }
+      }
+      if (live_browser)
+        OpenGrokSidePanel(live_browser);
       content::WebContents* live = LiveCompanionContents().get();
       if (live && live->GetLastCommittedURL().path() != "/") {
         content::NavigationController::LoadURLParams params(GetCompanionURL());
@@ -758,7 +1142,7 @@ class GrokRegionCapture {
     }
     delete this;
   }
-  raw_ptr<BrowserWindowInterface> browser_;
+  int browser_session_id_ = -1;
   std::unique_ptr<image_editor::ScreenshotFlow> flow_;
 };
 

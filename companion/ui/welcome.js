@@ -288,14 +288,22 @@ async function runImport() {
       if (button) button.disabled = false;
       return;
     }
+    let importFailed = false;
     for (let i = 0; i < 120; i++) {
       const poll = await fetch('/api/import/status', { cache: 'no-store' });
       const status = await poll.json();
       if (status.done) {
-        if (!status.ok && status.error) setError('import-error', status.error);
+        if (!status.ok) {
+          setError('import-error', status.error || 'Import did not finish. You can skip and continue.');
+          importFailed = true;
+        }
         break;
       }
       await sleep(500);
+    }
+    if (importFailed) {
+      if (button) button.disabled = false;
+      return;
     }
   } catch (err) {
     console.error(err);
@@ -303,6 +311,7 @@ async function runImport() {
     if (button) button.disabled = false;
     return;
   }
+  if (button) button.disabled = false;
   show('favorites');
 }
 

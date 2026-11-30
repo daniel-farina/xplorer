@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>App — Grok Build</title>
-  <link rel="icon" type="image/svg+xml" href="/grok-icon.svg">
+  <title>App — Xplor</title>
+  <link rel="icon" type="image/svg+xml" href="/xplor-icon.svg">
   <link rel="stylesheet" href="/theme.css">
   <script>document.documentElement.setAttribute('data-theme',matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');</script>
   <link rel="stylesheet" href="/toolbar.css">
@@ -25,6 +25,7 @@
       <button type="button" class="app-tool-btn" id="app-overflow-btn" aria-haspopup="true" aria-expanded="false" title="More actions" aria-label="More actions"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
       <div class="app-overflow-menu" id="app-overflow-menu" role="menu" hidden>
         <a class="app-menu-item" id="open-app-tab" href="#" target="_blank" rel="noopener noreferrer" role="menuitem">Open in tab</a>
+        <button type="button" class="app-menu-item" id="pin-app-sidebar" role="menuitem">Pin to sidebar</button>
         <button type="button" class="app-menu-item" id="copy-cli" role="menuitem">Copy CLI command</button>
         <button type="button" class="app-menu-item" id="export-app" role="menuitem" hidden>Export as zip</button>
         <div class="app-menu-sep"></div>
@@ -41,8 +42,9 @@
     <aside class="app-chat" id="app-chat">
       <div class="app-chat-messages" id="chat-messages"></div>
       <form class="app-chat-form" id="chat-form">
-        <textarea id="chat-input" rows="2" placeholder="Ask Grok to edit this app…"></textarea>
+        <textarea id="chat-input" rows="2" placeholder="Ask Xplor AI to edit this app…"></textarea>
         <button type="submit" id="chat-send">Send</button>
+        <button type="button" id="chat-stop" class="apps-btn danger" hidden>Stop</button>
       </form>
     </aside>
   </div>

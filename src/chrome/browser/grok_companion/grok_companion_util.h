@@ -90,6 +90,7 @@ void SetSearchHomeMode(const std::string& mode);
 // as TabOwnership::bookmark_node_id so the native "Bookmarks" group stays stable
 // across launches and config edits.
 std::vector<base::DictValue> GetBookmarkConfigs();
+bool HasBookmarksSeeded();
 
 // Replaces the ordered top-level "bookmarks" array in grok_settings.json with
 // |bookmarks| (each a {id,label,url} dict), saves, and notifies live tab
@@ -126,6 +127,40 @@ std::string GetThemeColor();
 std::string GetSpaceName();
 void SetThemeColor(const std::string& hex);
 void SetSpaceName(const std::string& name);
+
+// Arc-style Multi-Spaces persisted in grok_settings.json as:
+//   "spaces": [{"id":"...","name":"...","color":"#RRGGBB"}],
+//   "active_space_id": "..."
+struct SpaceConfig {
+  std::string id;
+  std::string name;
+  std::string color;  // "#RRGGBB" or "" for system default.
+};
+std::vector<SpaceConfig> GetSpaces();
+std::string GetActiveSpaceId();
+SpaceConfig GetActiveSpace();
+bool SetActiveSpace(const std::string& space_id);
+// Creates or updates a space (returns the saved space id). If |id| is empty,
+// generates a new unique id.
+std::string UpsertSpace(const std::string& id,
+                        const std::string& name,
+                        const std::string& color);
+// Deletes a space by id (never deletes the last remaining space).
+bool DeleteSpace(const std::string& space_id);
+
+// Arc-style Auto-Archive for loose "Today" tabs.
+// 0 = Off, 12 = 12h, 24 = 24h, 168 = 7d, 720 = 30d.
+int GetAutoArchiveHours();
+void SetAutoArchiveHours(int hours);
+
+// Restorable archive of closed Today tabs persisted in archived_tabs.json.
+base::ListValue GetArchivedTabs();
+void RecordArchivedTab(const std::string& title, const std::string& url);
+bool RemoveArchivedTab(const std::string& id,
+                       std::string* out_url = nullptr,
+                       std::string* out_title = nullptr);
+void ClearArchivedTabs();
+
 base::CallbackListSubscription AddOnboardingChangedCallback(
     base::RepeatingClosure callback);
 void NotifyOnboardingChanged();

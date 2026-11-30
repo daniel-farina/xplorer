@@ -782,27 +782,44 @@ function stopPollTimer() {
   }
 }
 
+let pollInFlight = false;
+let pollIntervalMs = 0;
+
 function startPollTimer() {
-  stopPollTimer();
   const ms = anyJobRunning() ? 2000 : 10000;
+  if (pollTimer && pollIntervalMs === ms) return;
+  stopPollTimer();
+  pollIntervalMs = ms;
   pollTimer = setInterval(pollJobs, ms);
 }
 
 async function pollJobs() {
+  if (pollInFlight || document.visibilityState !== 'visible') return;
+  pollInFlight = true;
   const prev = jobs.slice();
+  const localDraft = selectedId
+    ? jobs.find((j) => j.id === selectedId && j._draft)
+    : null;
   try {
     await reload();
+    if (localDraft && !jobs.some((j) => j.id === localDraft.id)) {
+      jobs.unshift(localDraft);
+    }
   } catch (e) {
     console.error('schedules poll failed:', e);
+    pollInFlight = false;
     return;
+  } finally {
+    pollInFlight = false;
   }
   renderList();
   if (selectedId) {
     const job = getJob(selectedId);
     const prevJob = prev.find((j) => j.id === selectedId);
+    const editingDetail = !!document.activeElement?.closest?.('#sched-detail');
     if (!job) {
       showPlaceholder();
-    } else if (jobSnapshotChanged(prevJob, job)) {
+    } else if (!job._draft && !editingDetail && jobSnapshotChanged(prevJob, job)) {
       renderDetail();
     }
   }
@@ -852,19 +869,16 @@ document.getElementById('sched-back')?.addEventListener('click', () => {
 });
 
 async function createNewTask() {
-  // Create locally, then persist so the server assigns/stores it; on failure
-  // we still keep the local draft so the user can fix + Save.
+  // Keep new tasks as a local draft until the user enters a message and clicks
+  // Save (server requires a non-empty run message). Marked _draft so background
+  // polls preserve it instead of wiping the form after 10s.
   const draft = blankJob();
-  try {
-    const stored = await apiSaveJob(draft);
-    upsertJob(stored);
-    selectedId = stored.id || draft.id;
-  } catch {
-    upsertJob(draft);
-    selectedId = draft.id;
-  }
+  draft._draft = true;
+  upsertJob(draft);
+  selectedId = draft.id;
   renderList();
   renderDetail();
+  document.querySelector('#sched-detail textarea')?.focus();
 }
 
 document.getElementById('sched-new')?.addEventListener('click', createNewTask);

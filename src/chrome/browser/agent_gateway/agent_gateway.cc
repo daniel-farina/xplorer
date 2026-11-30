@@ -119,12 +119,6 @@ void AgentGateway::Shutdown() {
   // run here on the main thread regardless of the IO thread's state.
   StopAllActiveRuns();
 
-  // Likewise terminate the per-app python http.server runtime children. They are
-  // separate from the grok runs above and would otherwise be orphaned across a
-  // restart, holding their 127.0.0.1 ports. Also touches only NoDestructor
-  // statics, so it is safe to run here on the main thread.
-  StopAllAppRuntimeServers();
-
   // Stop receiving power events BEFORE tearing down the thread. Otherwise a
   // sleep/wake racing with shutdown could post RebindServer() onto a thread
   // we're about to stop (or fire OnResume into a half-destroyed gateway).
@@ -134,6 +128,7 @@ void AgentGateway::Shutdown() {
 
   // Idempotent: once the thread is stopped/null, there is nothing left to do.
   if (!server_thread_) {
+    StopAllAppRuntimeServers();
     g_instance = nullptr;
     return;
   }
@@ -163,6 +158,8 @@ void AgentGateway::Shutdown() {
   // posted reset task above has drained.
   server_thread_->Stop();
   server_thread_.reset();
+
+  StopAllAppRuntimeServers();
 
   // After this point GetInstance() returns null, so no late caller can touch the
   // now-destroyed server.
@@ -451,23 +448,36 @@ void AgentGateway::RouteRequest(int connection_id,
   std::vector<std::string> parts = base::SplitString(
       info.path, "/", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
 
-  auto reply = base::BindOnce(
-      [](base::WeakPtr<AgentGateway> self, int cid, base::DictValue d) {
-        if (!self)
-          return;
-        std::string json;
-        base::JSONWriter::Write(d, &json);
-        self->metrics_.bytes_out += static_cast<int64_t>(json.size());
-        self->server_thread_->task_runner()->PostTask(
-            FROM_HERE,
-            base::BindOnce(
-                [](net::HttpServer* s, int cid, std::string body) {
-                  s->Send200(cid, body, "application/json",
-                             TRAFFIC_ANNOTATION_FOR_TESTS);
-                },
-                self->server_.get(), cid, std::move(json)));
-      },
-      weak_factory_.GetWeakPtr(), connection_id);
+  const bool is_ws = info.headers.contains("x-xplorer-ws");
+  auto make_reply = [weak = weak_factory_.GetWeakPtr(), connection_id, is_ws]() {
+    return base::BindOnce(
+        [](base::WeakPtr<AgentGateway> self, int cid, bool ws,
+           base::DictValue d) {
+          if (!self || !self->server_thread_)
+            return;
+          std::string json;
+          base::JSONWriter::Write(d, &json);
+          self->metrics_.bytes_out += static_cast<int64_t>(json.size());
+          AgentGateway* raw = self.get();
+          self->server_thread_->task_runner()->PostTask(
+              FROM_HERE,
+              base::BindOnce(
+                  [](AgentGateway* gw, int cid, bool ws, std::string body) {
+                    if (!gw->server_)
+                      return;
+                    if (ws) {
+                      gw->server_->SendOverWebSocket(
+                          cid, body, TRAFFIC_ANNOTATION_FOR_TESTS);
+                    } else {
+                      gw->server_->Send200(cid, body, "application/json",
+                                           TRAFFIC_ANNOTATION_FOR_TESTS);
+                    }
+                  },
+                  base::Unretained(raw), cid, ws, std::move(json)));
+        },
+        weak, connection_id, is_ws);
+  };
+  auto reply = make_reply();
 
   // Count every request flowing through the gateway.
   metrics_.requests++;
@@ -631,23 +641,7 @@ void AgentGateway::RouteRequest(int connection_id,
   }
 
   // Re-bind reply for tab routes (browser_reply consumed the original).
-  reply = base::BindOnce(
-      [](base::WeakPtr<AgentGateway> self, int cid, base::DictValue d) {
-        if (!self)
-          return;
-        std::string json;
-        base::JSONWriter::Write(d, &json);
-        self->metrics_.bytes_out += static_cast<int64_t>(json.size());
-        self->server_thread_->task_runner()->PostTask(
-            FROM_HERE,
-            base::BindOnce(
-                [](net::HttpServer* s, int cid, std::string body) {
-                  s->Send200(cid, body, "application/json",
-                             TRAFFIC_ANNOTATION_FOR_TESTS);
-                },
-                self->server_.get(), cid, std::move(json)));
-      },
-      weak_factory_.GetWeakPtr(), connection_id);
+  reply = make_reply();
 
   // GET /tabs — enumerate with full per-tab context for the agent.
   if (parts.size() == 1 && info.method == "GET") {
@@ -783,7 +777,7 @@ void AgentGateway::RouteRequest(int connection_id,
         base::StringToInt(id[1], &index)) {
       for (BrowserWindowInterface* browser :
            GetAllBrowserWindowInterfaces()) {
-        if (browser->GetSessionID().id() == sid &&
+        if (browser->GetSessionID().id() == sid && index >= 0 &&
             index < browser->GetTabStripModel()->count()) {
           wc = browser->GetTabStripModel()->GetWebContentsAt(index);
         }
@@ -849,6 +843,15 @@ void AgentGateway::RouteRequest(int connection_id,
     const std::string* owner = body ? body->FindString("owner") : nullptr;
     const std::string* label = body ? body->FindString("label") : nullptr;
     TabOwnership* own = TabOwnership::GetOrCreate(wc);
+    if (!agent_id.empty()) {
+      if (own->bookmark_node_id != 0 ||
+          (!own->owner.empty() && own->owner != agent_id)) {
+        base::DictValue err;
+        err.Set("error", "tab cannot be claimed by this agent");
+        std::move(reply).Run(std::move(err));
+        return;
+      }
+    }
     own->owner = owner ? *owner : agent_id;
     if (label)
       own->label = *label;
@@ -977,6 +980,7 @@ void AgentGateway::OnWebSocketMessage(int connection_id, std::string data) {
   const std::string* verb = msg->FindString("verb");
   synthetic.method = "POST";
   synthetic.path = "/tabs/" + (tab ? *tab : "") + "/" + (verb ? *verb : "");
+  synthetic.headers["x-xplorer-ws"] = "1";
   base::JSONWriter::Write(*msg, &synthetic.data);
   content::GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE, base::BindOnce(&AgentGateway::RouteRequest,
@@ -1076,18 +1080,20 @@ std::string BuildHudJs(const std::string& stats_json) {
     setBtn.addEventListener('click',()=>{try{const off=localStorage.getItem('__xplorer_hl')==='off';
       localStorage.setItem('__xplorer_hl',off?'on':'off');}catch(e){}sync();});
     sync();
-    // colorful pixel animation
+    // colorful pixel animation (pauses automatically when idle to save CPU/GPU)
     const cv=root.querySelector('canvas'),ctx=cv.getContext('2d'),N=11,P=2;
     let f=0;
-    (function draw(){
+    host.__draw=function draw(){
+      if(Date.now()-host.__last>4000){host.__raf=0;return;}
       for(let y=0;y<N;y++)for(let x=0;x<N;x++){
         const h=((x*7+y*13+f*4)%360);
         ctx.fillStyle='hsl('+h+',90%,'+(45+30*Math.sin((x+y+f/6)))+'%)';
         ctx.fillRect(x*P,y*P,P,P);
       }
       f++; host.__raf=requestAnimationFrame(draw);
-    })();
+    };
     host.__last=Date.now();
+    host.__draw();
     // The HUD PERSISTS — it never disappears when the agent stops. Instead it
     // flips a live/idle indicator so the last metrics stay on screen.
     setInterval(()=>{
@@ -1098,9 +1104,10 @@ std::string BuildHudJs(const std::string& stats_json) {
       if(dot){dot.style.animation=idle?'none':'p 1.1s infinite';
         dot.style.background=idle?'#8a93bf':'#67e8ff';
         dot.style.boxShadow=idle?'none':'0 0 8px #67e8ff';}
-    },800);
+    },1200);
   }
   const root=host.__root; host.__last=Date.now(); host.style.opacity='1';
+  if(!host.__raf&&host.__draw)host.__draw();
   root.querySelector('.lbl').textContent='🤖 '+(S.model||'AI agent')+
     (S.agent?'  ·  '+S.agent:'');
   const kb=n=>n.toFixed(n<10?2:0);

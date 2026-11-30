@@ -5,20 +5,30 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "chrome/browser/agent_gateway/agent_gateway.h"
 #include "chrome/browser/agent_gateway/tab_ownership.h"
 #include "base/strings/stringprintf.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_data.h"
+#include "components/search_engines/template_url_service.h"
+#include "components/search_engines/template_url_starter_pack_data.h"
 #include "ui/base/base_window.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
@@ -172,9 +182,14 @@ void BrowserApi::RemoveBookmark(const std::string& id,
   bookmarks::BookmarkModel* model =
       BookmarkModelFactory::GetForBrowserContext(profile);
   base::DictValue result;
+  if (!model || !model->loaded()) {
+    result.Set("error", "bookmark model not loaded");
+    std::move(callback).Run(std::move(result));
+    return;
+  }
   const bookmarks::BookmarkNode* node = FindBookmarkNode(model, id);
-  if (!node) {
-    result.Set("error", "bookmark not found");
+  if (!node || model->is_permanent_node(node)) {
+    result.Set("error", "bookmark not found or cannot remove permanent folder");
     std::move(callback).Run(std::move(result));
     return;
   }
@@ -199,13 +214,14 @@ void BrowserApi::QueryHistory(const std::string& query,
   }
   if (limit <= 0)
     limit = 50;
-  auto* tracker = new base::CancelableTaskTracker();
+  auto tracker = std::make_unique<base::CancelableTaskTracker>();
+  base::CancelableTaskTracker* raw_tracker = tracker.get();
   history->QueryHistory(
       base::UTF8ToUTF16(query), history::QueryOptions(),
       base::BindOnce(
-          [](DictCallback cb, int lim, base::CancelableTaskTracker* trk,
+          [](DictCallback cb, int lim,
+             std::unique_ptr<base::CancelableTaskTracker> /*owned_tracker*/,
              history::QueryResults results) {
-            delete trk;
             base::DictValue out;
             base::ListValue entries;
             int count = 0;
@@ -225,8 +241,8 @@ void BrowserApi::QueryHistory(const std::string& query,
             out.Set("history", std::move(entries));
             std::move(cb).Run(std::move(out));
           },
-          std::move(callback), limit, tracker),
-      tracker);
+          std::move(callback), limit, std::move(tracker)),
+      raw_tracker);
 }
 
 void BrowserApi::ActivateTab(const std::string& tab_id,
@@ -294,11 +310,14 @@ std::string TabCategory(const GURL& url, const std::string& title) {
   const std::string lower_title = base::ToLowerASCII(title);
   if (url.SchemeIs("chrome") || url.SchemeIs("chrome-untrusted"))
     return "Browser";
+  int gw_port = 9334;
+  if (auto* gw = AgentGateway::GetInstance(); gw && gw->port() > 0)
+    gw_port = gw->port();
+  const std::string gw_port_str = base::NumberToString(gw_port);
   if (host == "localhost" ||
-      (host == "127.0.0.1" && url.port() != "9334"))
+      (host == "127.0.0.1" && url.port() != gw_port_str))
     return "Code";
-  if (host == "127.0.0.1" &&
-      (url.port() == "9334" || spec.find(":9334") != std::string::npos))
+  if (host == "127.0.0.1" && url.port() == gw_port_str)
     return "Xplor";
   if (HostIs(host, "grok.com") || HostIs(host, "grok.x.ai"))
     return "Grok";
@@ -743,12 +762,13 @@ void BrowserApi::ReadActiveTab(DictCallback callback) {
   const GURL url = wc->GetLastCommittedURL();
   result.Set("title", base::UTF16ToUTF8(wc->GetTitle()));
   result.Set("url", url.spec());
-  if (!url.SchemeIsHTTPOrHTTPS()) {
+  content::RenderFrameHost* rfh = wc->GetPrimaryMainFrame();
+  if (!url.SchemeIsHTTPOrHTTPS() || !rfh || !rfh->IsRenderFrameLive()) {
     result.Set("text", "");
     std::move(callback).Run(std::move(result));
     return;
   }
-  wc->GetPrimaryMainFrame()->ExecuteJavaScriptInIsolatedWorld(
+  rfh->ExecuteJavaScriptInIsolatedWorld(
       kReadPageJs,
       base::BindOnce(
           [](base::DictValue result, DictCallback callback, base::Value value) {
@@ -842,6 +862,398 @@ void BrowserApi::SetTheme(const std::string& color_scheme,
   result.Set("ok", true);
   result.Set("color_scheme", color_scheme);
   std::move(callback).Run(std::move(result));
+}
+
+namespace {
+
+struct SearchPreset {
+  const char* id;
+  const char* name;
+  const char* keyword;
+  const char* search_url;
+  const char* suggest_url;
+  const char* favicon_url;
+  bool is_ai;
+};
+
+int LiveGatewayPort() {
+  if (auto* gw = AgentGateway::GetInstance(); gw && gw->port() > 0)
+    return gw->port();
+  return 9334;
+}
+
+std::string ResolvePresetUrl(const SearchPreset& p) {
+  if (std::string(p.id) == "xplor_ai") {
+    return base::StringPrintf("http://127.0.0.1:%d/?q={searchTerms}",
+                              LiveGatewayPort());
+  }
+  return p.search_url;
+}
+
+const std::vector<SearchPreset>& SearchPresets() {
+  static const base::NoDestructor<std::vector<SearchPreset>> kPresets({
+      {"grok", "Grok", "grok.com", "https://grok.com/?q={searchTerms}", "",
+       "https://grok.com/favicon.ico", true},
+      {"google", "Google", "google.com",
+       "https://www.google.com/search?q={searchTerms}",
+       "https://www.google.com/complete/search?client=chrome&q={searchTerms}",
+       "https://www.google.com/favicon.ico", false},
+      {"duckduckgo", "DuckDuckGo", "duckduckgo.com",
+       "https://duckduckgo.com/?q={searchTerms}",
+       "https://duckduckgo.com/ac/?q={searchTerms}&type=list",
+       "https://duckduckgo.com/favicon.ico", false},
+      {"brave", "Brave Search", "search.brave.com",
+       "https://search.brave.com/search?q={searchTerms}",
+       "https://search.brave.com/api/suggest?q={searchTerms}",
+       "https://search.brave.com/favicon.ico", false},
+      {"bing", "Bing", "bing.com",
+       "https://www.bing.com/search?q={searchTerms}",
+       "https://api.bing.com/osjson.aspx?query={searchTerms}",
+       "https://www.bing.com/favicon.ico", false},
+      {"perplexity", "Perplexity", "perplexity.ai",
+       "https://www.perplexity.ai/search?q={searchTerms}", "",
+       "https://www.perplexity.ai/favicon.ico", true},
+      {"kagi", "Kagi", "kagi.com",
+       "https://kagi.com/search?q={searchTerms}",
+       "https://kagi.com/api/autosuggest?q={searchTerms}",
+       "https://kagi.com/favicon.ico", false},
+      {"startpage", "Startpage", "startpage.com",
+       "https://www.startpage.com/sp/search?query={searchTerms}", "",
+       "https://www.startpage.com/favicon.ico", false},
+      {"xplor_ai", "Xplor AI", "xplor.ai",
+       "http://127.0.0.1:9334/?q={searchTerms}", "",
+       "/xplor-icon.svg", true},
+  });
+  return *kPresets;
+}
+
+std::string MatchPresetIdForTemplateURL(const TemplateURL* turl) {
+  if (!turl)
+    return "";
+  const std::string kw = base::ToLowerASCII(base::UTF16ToUTF8(turl->keyword()));
+  const std::string url = base::ToLowerASCII(turl->url());
+  for (const auto& p : SearchPresets()) {
+    if (kw == p.keyword || kw == p.id)
+      return p.id;
+  }
+  if (url.find("grok.com/") != std::string::npos) return "grok";
+  if (url.find("google.") != std::string::npos ||
+      url.find("{google:baseurl}") != std::string::npos)
+    return "google";
+  if (url.find("duckduckgo.com") != std::string::npos) return "duckduckgo";
+  if (url.find("search.brave.com") != std::string::npos) return "brave";
+  if (url.find("bing.com") != std::string::npos) return "bing";
+  if (url.find("perplexity.ai") != std::string::npos) return "perplexity";
+  if (url.find("kagi.com") != std::string::npos) return "kagi";
+  if (url.find("startpage.com") != std::string::npos) return "startpage";
+  if (url.find("127.0.0.1:") != std::string::npos &&
+      url.find("/?q=") != std::string::npos)
+    return "xplor_ai";
+  return "";
+}
+
+TemplateURL* FindTemplateURLForPresetOrKeyword(TemplateURLService* service,
+                                               const std::string& id_or_kw) {
+  const std::string lower = base::ToLowerASCII(id_or_kw);
+  const SearchPreset* preset = nullptr;
+  for (const auto& p : SearchPresets()) {
+    if (lower == p.id || lower == p.keyword) {
+      preset = &p;
+      break;
+    }
+  }
+  for (TemplateURL* turl : service->GetTemplateURLs()) {
+    if (!turl || turl->type() != TemplateURL::NORMAL)
+      continue;
+    const std::string kw = base::ToLowerASCII(base::UTF16ToUTF8(turl->keyword()));
+    if (kw == lower)
+      return turl;
+    if (preset && MatchPresetIdForTemplateURL(turl) == preset->id)
+      return turl;
+  }
+  return nullptr;
+}
+
+base::DictValue BuildSearchEnginesSnapshot(TemplateURLService* service) {
+  base::DictValue out;
+  out.Set("is_managed", service->is_default_search_managed());
+
+  const TemplateURL* def = service->GetDefaultSearchProvider();
+  std::string active_preset_id = MatchPresetIdForTemplateURL(def);
+  base::DictValue def_dict;
+  if (def) {
+    def_dict.Set("id", active_preset_id.empty()
+                           ? base::UTF16ToUTF8(def->keyword())
+                           : active_preset_id);
+    def_dict.Set("name", base::UTF16ToUTF8(def->short_name()));
+    def_dict.Set("keyword", base::UTF16ToUTF8(def->keyword()));
+    def_dict.Set("search_url", def->url());
+    def_dict.Set("favicon_url", def->favicon_url().spec());
+    bool is_ai = (active_preset_id == "grok" ||
+                  active_preset_id == "perplexity" ||
+                  active_preset_id == "xplor_ai");
+    def_dict.Set("is_ai", is_ai);
+  }
+  out.Set("default_engine", std::move(def_dict));
+
+  base::ListValue presets_list;
+  for (const auto& p : SearchPresets()) {
+    base::DictValue pd;
+    pd.Set("id", p.id);
+    pd.Set("name", p.name);
+    pd.Set("keyword", p.keyword);
+    pd.Set("search_url", ResolvePresetUrl(p));
+    pd.Set("favicon_url", p.favicon_url);
+    pd.Set("is_ai", p.is_ai);
+    pd.Set("is_default", !active_preset_id.empty() && active_preset_id == p.id);
+    presets_list.Append(std::move(pd));
+  }
+  out.Set("presets", std::move(presets_list));
+
+  base::ListValue custom_list;
+  for (TemplateURL* turl : service->GetTemplateURLs()) {
+    if (!turl || turl->type() != TemplateURL::NORMAL)
+      continue;
+    if (turl->starter_pack_id() !=
+        template_url_starter_pack_data::StarterPackId::kNone) {
+      continue;
+    }
+    const std::string preset_id = MatchPresetIdForTemplateURL(turl);
+    if (!preset_id.empty())
+      continue;
+    if (turl->url().find("{searchTerms}") == std::string::npos)
+      continue;
+    base::DictValue ed;
+    ed.Set("id", base::UTF16ToUTF8(turl->keyword()));
+    ed.Set("name", base::UTF16ToUTF8(turl->short_name()));
+    ed.Set("keyword", base::UTF16ToUTF8(turl->keyword()));
+    ed.Set("search_url", turl->url());
+    ed.Set("favicon_url", turl->favicon_url().spec());
+    ed.Set("is_default", def && def->id() == turl->id());
+    ed.Set("prepopulated", turl->prepopulate_id() != 0);
+    custom_list.Append(std::move(ed));
+  }
+  out.Set("custom_engines", std::move(custom_list));
+  return out;
+}
+
+void RunWhenTemplateURLServiceLoaded(
+    base::OnceCallback<void(TemplateURLService*)> action,
+    BrowserApi::DictCallback on_unavailable) {
+  Profile* profile = ProfileManager::GetLastUsedProfile();
+  TemplateURLService* service =
+      profile ? TemplateURLServiceFactory::GetForProfile(profile) : nullptr;
+  if (!service) {
+    base::DictValue err;
+    err.Set("error", "search engine service unavailable");
+    std::move(on_unavailable).Run(std::move(err));
+    return;
+  }
+  if (service->loaded()) {
+    std::move(action).Run(service);
+    return;
+  }
+  auto sub = std::make_shared<base::CallbackListSubscription>();
+  *sub = service->RegisterOnLoadedCallback(base::BindOnce(
+      [](TemplateURLService* svc,
+         base::OnceCallback<void(TemplateURLService*)> fn,
+         std::shared_ptr<base::CallbackListSubscription> /*keep_alive*/) {
+        std::move(fn).Run(svc);
+      },
+      service, std::move(action), sub));
+  service->Load();
+}
+
+}  // namespace
+
+void BrowserApi::ListSearchEngines(DictCallback callback) {
+  auto split = base::SplitOnceCallback(std::move(callback));
+  RunWhenTemplateURLServiceLoaded(
+      base::BindOnce(
+          [](DictCallback cb, TemplateURLService* service) {
+            std::move(cb).Run(BuildSearchEnginesSnapshot(service));
+          },
+          std::move(split.first)),
+      std::move(split.second));
+}
+
+void BrowserApi::SetDefaultSearchEngine(const std::string& id_or_keyword,
+                                        DictCallback callback) {
+  auto split = base::SplitOnceCallback(std::move(callback));
+  RunWhenTemplateURLServiceLoaded(
+      base::BindOnce(
+          [](std::string target, DictCallback cb,
+             TemplateURLService* service) {
+            if (service->is_default_search_managed()) {
+              base::DictValue err;
+              err.Set("error", "default search engine is managed by policy");
+              std::move(cb).Run(std::move(err));
+              return;
+            }
+            const std::string lower = base::ToLowerASCII(target);
+            TemplateURL* turl =
+                FindTemplateURLForPresetOrKeyword(service, lower);
+            const SearchPreset* preset = nullptr;
+            for (const auto& p : SearchPresets()) {
+              if (lower == p.id || lower == p.keyword) {
+                preset = &p;
+                break;
+              }
+            }
+            // Keep Xplor AI URL pinned to the live gateway port if port changed.
+            if (preset && std::string(preset->id) == "xplor_ai" && turl) {
+              const std::string want = ResolvePresetUrl(*preset);
+              if (turl->url() != want) {
+                service->ResetTemplateURL(turl, base::UTF8ToUTF16(preset->name),
+                                          base::UTF8ToUTF16(preset->keyword),
+                                          want);
+              }
+            }
+            if (!turl && preset) {
+              TemplateURLData data;
+              data.SetShortName(base::UTF8ToUTF16(preset->name));
+              data.SetKeyword(base::UTF8ToUTF16(preset->keyword));
+              data.SetURL(ResolvePresetUrl(*preset));
+              if (preset->suggest_url && preset->suggest_url[0])
+                data.suggestions_url = preset->suggest_url;
+              if (preset->favicon_url && preset->favicon_url[0])
+                data.favicon_url = GURL(preset->favicon_url);
+              data.is_active = TemplateURLData::ActiveStatus::kTrue;
+              turl = service->Add(std::make_unique<TemplateURL>(data));
+            }
+            if (!turl) {
+              base::DictValue err;
+              err.Set("error", "search engine not found: " + target);
+              std::move(cb).Run(std::move(err));
+              return;
+            }
+            service->SetUserSelectedDefaultSearchProvider(turl);
+            base::DictValue out = BuildSearchEnginesSnapshot(service);
+            out.Set("ok", true);
+            std::move(cb).Run(std::move(out));
+          },
+          id_or_keyword, std::move(split.first)),
+      std::move(split.second));
+}
+
+void BrowserApi::AddCustomSearchEngine(const std::string& name,
+                                       const std::string& keyword,
+                                       const std::string& url_template,
+                                       bool make_default,
+                                       DictCallback callback) {
+  auto split = base::SplitOnceCallback(std::move(callback));
+  RunWhenTemplateURLServiceLoaded(
+      base::BindOnce(
+          [](std::string name, std::string keyword, std::string url_tpl,
+             bool make_def, DictCallback cb, TemplateURLService* service) {
+            std::string trimmed_name;
+            base::TrimWhitespaceASCII(name, base::TRIM_ALL, &trimmed_name);
+            std::string trimmed_kw;
+            base::TrimWhitespaceASCII(keyword, base::TRIM_ALL, &trimmed_kw);
+            std::string trimmed_url;
+            base::TrimWhitespaceASCII(url_tpl, base::TRIM_ALL, &trimmed_url);
+            if (trimmed_name.empty() || trimmed_kw.empty() ||
+                trimmed_url.empty()) {
+              base::DictValue err;
+              err.Set("error", "name, keyword, and URL template are required");
+              std::move(cb).Run(std::move(err));
+              return;
+            }
+            base::ReplaceSubstringsAfterOffset(&trimmed_url, 0, "%s",
+                                               "{searchTerms}");
+            if (trimmed_url.find("{searchTerms}") == std::string::npos) {
+              base::DictValue err;
+              err.Set("error",
+                      "URL template must contain %s or {searchTerms}");
+              std::move(cb).Run(std::move(err));
+              return;
+            }
+            std::string test_url = trimmed_url;
+            base::ReplaceSubstringsAfterOffset(&test_url, 0, "{searchTerms}",
+                                               "test");
+            GURL g(test_url);
+            if (!g.is_valid() || !g.SchemeIsHTTPOrHTTPS()) {
+              base::DictValue err;
+              err.Set("error", "URL must start with http:// or https://");
+              std::move(cb).Run(std::move(err));
+              return;
+            }
+            TemplateURL* existing =
+                service->GetTemplateURLForKeyword(base::UTF8ToUTF16(trimmed_kw));
+            TemplateURL* turl = nullptr;
+            if (existing) {
+              service->ResetTemplateURL(existing,
+                                        base::UTF8ToUTF16(trimmed_name),
+                                        base::UTF8ToUTF16(trimmed_kw),
+                                        trimmed_url);
+              turl = existing;
+            } else {
+              TemplateURLData data;
+              data.SetShortName(base::UTF8ToUTF16(trimmed_name));
+              data.SetKeyword(base::UTF8ToUTF16(trimmed_kw));
+              data.SetURL(trimmed_url);
+              data.is_active = TemplateURLData::ActiveStatus::kTrue;
+              turl = service->Add(std::make_unique<TemplateURL>(data));
+            }
+            if (make_def && turl && !service->is_default_search_managed())
+              service->SetUserSelectedDefaultSearchProvider(turl);
+            base::DictValue out = BuildSearchEnginesSnapshot(service);
+            out.Set("ok", true);
+            std::move(cb).Run(std::move(out));
+          },
+          name, keyword, url_template, make_default, std::move(split.first)),
+      std::move(split.second));
+}
+
+void BrowserApi::DeleteCustomSearchEngine(const std::string& keyword,
+                                          DictCallback callback) {
+  auto split = base::SplitOnceCallback(std::move(callback));
+  RunWhenTemplateURLServiceLoaded(
+      base::BindOnce(
+          [](std::string kw, DictCallback cb, TemplateURLService* service) {
+            TemplateURL* turl =
+                service->GetTemplateURLForKeyword(base::UTF8ToUTF16(kw));
+            if (!turl) {
+              base::DictValue err;
+              err.Set("error", "search engine not found");
+              std::move(cb).Run(std::move(err));
+              return;
+            }
+            const TemplateURL* def = service->GetDefaultSearchProvider();
+            if (def && def->id() == turl->id()) {
+              base::DictValue err;
+              err.Set("error", "cannot delete the active default search engine");
+              std::move(cb).Run(std::move(err));
+              return;
+            }
+            service->Remove(turl);
+            base::DictValue out = BuildSearchEnginesSnapshot(service);
+            out.Set("ok", true);
+            std::move(cb).Run(std::move(out));
+          },
+          keyword, std::move(split.first)),
+      std::move(split.second));
+}
+
+void BrowserApi::ResolveDefaultSearchUrl(const std::string& query,
+                                         DictCallback callback) {
+  auto split = base::SplitOnceCallback(std::move(callback));
+  RunWhenTemplateURLServiceLoaded(
+      base::BindOnce(
+          [](std::string q, DictCallback cb, TemplateURLService* service) {
+            GURL dest = service->GenerateSearchURLForDefaultSearchProvider(
+                base::UTF8ToUTF16(q));
+            base::DictValue out;
+            if (dest.is_valid()) {
+              out.Set("ok", true);
+              out.Set("url", dest.spec());
+            } else {
+              out.Set("error", "no default search engine");
+            }
+            std::move(cb).Run(std::move(out));
+          },
+          query, std::move(split.first)),
+      std::move(split.second));
 }
 
 }  // namespace agent_gateway

@@ -2715,9 +2715,9 @@ def patch_vertical_sidebar(src: Path):
     )
 
 
-# Release version. chrome/VERSION PATCH = MIN*100 + PAT (0.8.17 -> 817) so the
+# Release version. chrome/VERSION PATCH = MIN*100 + PAT (0.8.18 -> 818) so the
 # Windows installer and Sparkle (CFBundleVersion) see every release as newer.
-RELEASE_VERSION = "0.8.17"
+RELEASE_VERSION = "0.8.18"
 
 # Every Chromium-file edit, captured from the reference macOS tree as one patch
 # against the pin (after apply.sh's copy steps). The anchor edits below drifted
@@ -2735,6 +2735,13 @@ def stamp_version(src: Path):
     if sst2 != sst:
         ss.write_text(sst2, encoding="utf-8")
         print(f"  stamped about version -> {ver}")
+    vum = src / "chrome/browser/ui/webui/help/version_updater_mac.mm"
+    if vum.exists():
+        vumt = vum.read_text(encoding="utf-8")
+        vumt2 = re.sub(r'base::Version cur\("[0-9][0-9.]*"\);', f'base::Version cur("{ver}");', vumt, count=1)
+        if vumt2 != vumt:
+            vum.write_text(vumt2, encoding="utf-8")
+            print(f"  stamped version_updater_mac.mm -> {ver}")
     maj, minor, pat = (int(x) for x in ver.split("."))
     vf = src / "chrome/VERSION"
     v = vf.read_text()
@@ -2756,9 +2763,10 @@ def apply_chromium_patch(src: Path) -> bool:
     elif subprocess.run(base + ["--reverse", "--check",
                                 "--exclude=chrome/VERSION",
                                 "--exclude=chrome/app/settings_strings.grdp",
+                                "--exclude=chrome/browser/ui/webui/help/version_updater_mac.mm",
                                 str(CHROMIUM_PATCH)],
                         capture_output=True).returncode == 0:
-        # stamp_version rewrites those two files, so leave them out of the
+        # stamp_version rewrites those files, so leave them out of the
         # "already applied" check.
         print(f"  {CHROMIUM_PATCH.name} already applied")
     else:

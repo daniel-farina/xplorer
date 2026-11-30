@@ -29,11 +29,15 @@
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   }
 
-  function keyOf(e, i) {
-    return `${e.ts_us || ''}:${e.source || ''}:${e.event || ''}:${i}`;
+  let lastRenderSig = '';
+  let activeAbort = null;
+  let searchDebounce = null;
+
+  function keyOf(e) {
+    return `${e.ts_us || ''}:${e.source || ''}:${e.event || ''}:${e.app_id || ''}:${(e.message || '').slice(0, 40)}`;
   }
 
-  function render(events) {
+  function render(events, force = false) {
     const q = (searchInput?.value || '').trim().toLowerCase();
     const filtered = events.filter((e) => {
       const level = (e.level || 'info').toLowerCase();
@@ -42,6 +46,9 @@
       const hay = `${e.source || ''} ${e.event || ''} ${e.message || ''} ${e.app_id || ''} ${e.detail || ''}`.toLowerCase();
       return hay.includes(q);
     });
+    const sig = `${activeLevel}|${q}|${filtered.length}|${filtered[0]?.ts_us || ''}|${filtered[filtered.length - 1]?.ts_us || ''}|${[...expanded].join(',')}`;
+    if (!force && sig === lastRenderSig) return;
+    lastRenderSig = sig;
 
     body.innerHTML = '';
     if (!filtered.length) {
@@ -49,8 +56,8 @@
       return;
     }
     empty.hidden = true;
-    filtered.forEach((e, i) => {
-      const key = keyOf(e, i);
+    filtered.forEach((e) => {
+      const key = keyOf(e);
       const detail = e.detail || '';
       const tr = document.createElement('tr');
       tr.className = 'logs-row' + (detail ? ' has-detail' : '');
@@ -83,16 +90,21 @@
   }
 
   async function refresh() {
+    if (activeAbort) activeAbort.abort();
+    activeAbort = new AbortController();
     const params = new URLSearchParams();
     if (sourceSel.value) params.set('source', sourceSel.value);
     const qs = params.toString();
     try {
-      const r = await fetch(`/api/logs${qs ? '?' + qs : ''}`, { cache: 'no-store' });
+      const r = await fetch(`/api/logs${qs ? '?' + qs : ''}`, {
+        cache: 'no-store',
+        signal: activeAbort.signal,
+      });
       const data = await r.json();
       lastEvents = Array.isArray(data.events) ? data.events : [];
       render(lastEvents);
     } catch {
-      // leave the last good render in place on transient errors
+      // leave the last good render in place on transient errors / aborts
     }
   }
 
@@ -114,7 +126,10 @@
     });
   });
 
-  searchInput?.addEventListener('input', () => render(lastEvents));
+  searchInput?.addEventListener('input', () => {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(() => render(lastEvents), 150);
+  });
   sourceSel.addEventListener('change', refresh);
   refreshBtn.addEventListener('click', refresh);
   autoChk.addEventListener('change', startTimer);

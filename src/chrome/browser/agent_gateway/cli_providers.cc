@@ -28,6 +28,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/lock.h"
 #include "base/time/time.h"
 #include "chrome/browser/agent_gateway/xplorer_paths.h"
@@ -1009,9 +1010,31 @@ bool RunQuickCommand(const base::CommandLine& cmd,
     wait_rem = base::Milliseconds(200);
   proc.WaitForExitWithTimeout(wait_rem, &exit_code);
 #else
-  (void)bin;
-  (void)timeout;
-  base::GetAppOutputWithExitCode(cmd, &output, &exit_code);
+  base::CommandLine wrapped = cmd;
+  const std::string ext = base::ToLowerASCII(bin.Extension().empty()
+                                                 ? std::string()
+                                                 : base::WideToUTF8(bin.Extension()));
+  if (ext == ".cmd" || ext == ".bat") {
+    wrapped = base::CommandLine(base::FilePath(FILE_PATH_LITERAL("cmd.exe")));
+    wrapped.AppendArg("/c");
+    for (const auto& a : cmd.argv())
+      wrapped.AppendArgNative(a);
+  }
+  base::LaunchOptions options;
+  options.start_hidden = true;
+  options.environment[L"PATH"] = base::UTF8ToWide(BuildAugmentedPath(bin));
+  base::Process proc = base::LaunchProcess(wrapped, options);
+  if (proc.IsValid()) {
+    if (!proc.WaitForExitWithTimeout(timeout, &exit_code)) {
+      proc.Terminate(1, false);
+      exit_code = -1;
+    }
+  }
+  if (exit_code == 0 && output_out) {
+    std::string cap;
+    base::GetAppOutput(wrapped, &cap);
+    output = std::move(cap);
+  }
 #endif
   if (output_out)
     *output_out = StripAnsi(output);
@@ -1275,6 +1298,13 @@ base::DictValue UpsertProviderFromDict(const base::DictValue& body) {
       break;
     }
   }
+  // If caller is adding a NEW custom provider (no explicit id, binary provided)
+  // whose sanitized name collides with a built-in id, namespace it instead of
+  // silently clobbering the built-in provider.
+  if (is_builtin && raw_id.empty() && body.FindString("binary")) {
+    id = "custom_" + id;
+    is_builtin = false;
+  }
 
   if (is_builtin) {
     base::DictValue* builtins = cfg.EnsureDict("builtins");
@@ -1431,11 +1461,22 @@ base::DictValue TestProvider(const std::string& id) {
     first_line = first_line.substr(0, nl);
   base::TrimWhitespaceASCII(first_line, base::TRIM_ALL, &first_line);
 
-  out.Set("ok", true);
+  const bool ok = (exit_code == 0);
+  out.Set("ok", ok);
   out.Set("exit_code", exit_code);
-  out.Set("version",
-          exit_code == 0 && !first_line.empty() ? first_line : "Executable OK");
+  if (ok) {
+    out.Set("version", !first_line.empty() ? first_line : "Executable OK");
+  } else {
+    out.Set("error", !first_line.empty()
+                         ? first_line
+                         : ("Command failed (exit " +
+                            base::NumberToString(exit_code) + ")"));
+  }
   return out;
+}
+
+void InvalidateAllModelCaches() {
+  InvalidateModelCache(std::string());
 }
 
 base::ListValue ListEnabledModelEntries() {
@@ -1509,13 +1550,18 @@ void EnsureProviderMcpConfigured(const CliProvider& provider,
       return;
   }
 
+#if BUILDFLAG(IS_WIN)
+  constexpr char kPythonCmd[] = "python";
+#else
+  constexpr char kPythonCmd[] = "python3";
+#endif
   const base::FilePath bin =
       base::FilePath::FromUTF8Unsafe(provider.resolved_path);
   base::CommandLine cmd(bin);
   cmd.AppendArg("mcp");
   cmd.AppendArg("add");
   cmd.AppendArg("xplorer");
-  cmd.AppendArg("python3");
+  cmd.AppendArg(kPythonCmd);
   cmd.AppendArgPath(mcp_script_path);
 
   std::string out;
@@ -1556,7 +1602,11 @@ base::FilePath WriteEphemeralMcpConfig(const base::FilePath& companion_ui_dir,
   args.Append(script.AsUTF8Unsafe());
 
   base::DictValue xplorer_server;
+#if BUILDFLAG(IS_WIN)
+  xplorer_server.Set("command", "python");
+#else
   xplorer_server.Set("command", "python3");
+#endif
   xplorer_server.Set("args", std::move(args));
   xplorer_server.Set("env", std::move(env));
 
@@ -1718,7 +1768,11 @@ bool BuildProviderCommand(const CliProvider& provider,
       base::ReplaceSubstringsAfterOffset(&escaped, 0, "\\", "\\\\");
       base::ReplaceSubstringsAfterOffset(&escaped, 0, "\"", "\\\"");
       cmd.AppendArg("-c");
+#if BUILDFLAG(IS_WIN)
+      cmd.AppendArg("mcp_servers.xplorer.command=\"python\"");
+#else
       cmd.AppendArg("mcp_servers.xplorer.command=\"python3\"");
+#endif
       cmd.AppendArg("-c");
       cmd.AppendArg("mcp_servers.xplorer.args=[\"" + escaped + "\"]");
     }

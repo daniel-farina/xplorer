@@ -140,9 +140,12 @@ void UpdateChecker::Start() {
   // The timer + the delayed first check live on this sequence (the gateway IO
   // thread). Record it so the delayed first check is posted back here.
   task_runner_ = base::SequencedTaskRunner::GetCurrentDefault();
-  // Respect the persisted auto-check preference: when off, don't arm the poll
-  // timer or run the first check. Manual CheckNow() still works.
   auto_check_ = ReadAutoCheckPref();
+#if BUILDFLAG(IS_MAC)
+  // macOS uses Sparkle (SUFeedURL) for automatic update checks; don't also
+  // phone home to GitHub on startup/timers. Manual CheckNow() still works.
+  return;
+#else
   if (!auto_check_)
     return;
   // base::Unretained is safe everywhere in this class: UpdateChecker is a
@@ -154,14 +157,29 @@ void UpdateChecker::Start() {
   // start (RepeatingTimer's own first tick is a full kCheckInterval out).
   task_runner_->PostDelayedTask(
       FROM_HERE,
-      base::BindOnce(&UpdateChecker::OnTimer, base::Unretained(this)),
+      base::BindOnce(
+          [](UpdateChecker* self) {
+            if (self->auto_check_)
+              self->OnTimer();
+          },
+          base::Unretained(this)),
       kFirstCheckDelay);
+#endif
 }
 
 void UpdateChecker::Stop() {
   // Cancel on the sequence that armed it (gateway IO thread). Stop() is a no-op
   // if never started, so this is safe whether or not Start() ran.
   timer_.Stop();
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](UpdateChecker* self) {
+                       self->check_loader_.reset();
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+                       self->download_loader_.reset();
+#endif
+                     },
+                     base::Unretained(this)));
 }
 
 void UpdateChecker::OnTimer() {

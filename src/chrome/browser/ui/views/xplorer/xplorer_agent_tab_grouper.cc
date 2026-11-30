@@ -640,7 +640,7 @@ void AgentTabGrouper::SeedDefaultBookmarks() {
   // built-in kDefaultBookmarks[] into the config and persist it (so the user has
   // something to edit), then open from that same config.
   std::vector<base::DictValue> configs = grok_companion::GetBookmarkConfigs();
-  if (configs.empty()) {
+  if (configs.empty() && !grok_companion::HasBookmarksSeeded()) {
     int64_t synthetic_id = 0;
     for (const auto& bookmark : kDefaultBookmarks) {
       ++synthetic_id;

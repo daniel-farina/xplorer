@@ -400,7 +400,8 @@ function renderProviderChips(container) {
     const isActive = m.cli_id
       ? m.cli_id === activeCliId
       : (m.id === activeModel ||
-         (m.label === 'Grok' && modelProvider({ id: activeModel }) === 'grok'));
+         (m.label === 'Grok' && modelProvider({ id: activeModel }) === 'grok') ||
+         (m.label === 'Claude' && modelProvider({ id: activeModel }) === 'claude'));
     chip.className = 'chat-provider-chip' + (isActive ? ' active' : '');
     chip.textContent = m.label || m.id;
     chip.title = `Switch chat to ${m.label || m.id}`;
@@ -681,9 +682,6 @@ async function startGrokBrowserLogin(statusEl) {
       const poll = await fetch('/api/grok/login', { cache: 'no-store' });
       if (!poll.ok) throw new Error('login status unavailable');
       st = await poll.json();
-      if (st.url) {
-        try { window.open(st.url, '_blank', 'noopener'); } catch (_) { /* ignore */ }
-      }
     }
     setStatus('Sign-in timed out. Try again.', true);
     return false;
@@ -821,7 +819,7 @@ function appendTail(convId) {
     think.appendChild(panel);
     const s = document.createElement('div');
     s.className = 'stream-status';
-    s.textContent = st.status || 'Grok is thinking…';
+    s.textContent = st.status || `${assistantNameForModel(st.model || activeModel)} is thinking…`;
     think.appendChild(s);
     messagesEl.appendChild(think);
   } else if (st.error) {
@@ -845,7 +843,7 @@ function updateTail(convId) {
     else { panel.hidden = true; }
   }
   const s = think.querySelector('.stream-status');
-  if (s) s.textContent = st.status || 'Grok is thinking…';
+  if (s) s.textContent = st.status || `${assistantNameForModel(st.model || activeModel)} is thinking…`;
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
@@ -984,7 +982,7 @@ async function sendMessage(text, { retry = false, convId = activeId } = {}) {
     else { throw new Error(`empty response from ${assistantName}`); }
   } catch (e) {
     if (e.name === 'AbortError' && st.stalled) {
-      st.error = { msg: 'No response from Grok for 6 minutes — the Grok service may be temporarily unavailable. Try again in a bit.', text };
+      st.error = { msg: `No response from ${assistantName} for 6 minutes — the provider may be temporarily unavailable. Try again in a bit.`, text };
     } else if (e.name === 'AbortError') {
       if (reply.trim()) conv.messages.push({ role: 'assistant', content: reply.trim() + '\n\n_(stopped)_', model });
       delete streams[convId];
@@ -1381,7 +1379,13 @@ input.addEventListener('keydown', (e) => {
   const save = async () => {
     const body = {};
     if (effortSel) body.effort = effortSel.value;
-    if (maxturns && maxturns.value) body.max_turns = parseInt(maxturns.value, 10);
+    if (maxturns && maxturns.value) {
+      let n = parseInt(maxturns.value, 10);
+      if (!Number.isFinite(n)) n = 50;
+      n = Math.min(200, Math.max(1, n));
+      maxturns.value = String(n);
+      body.max_turns = n;
+    }
     try { await saveSettings(body); } catch { /* local-only */ }
   };
   effortSel?.addEventListener('change', save);
@@ -1475,7 +1479,7 @@ async function checkPendingImageSearch() {
     pendingImagePollBusy = false;
   }
 }
-setInterval(checkPendingImageSearch, 1200);
+setInterval(checkPendingImageSearch, 3000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') checkPendingImageSearch();
 });
@@ -1537,8 +1541,14 @@ window.addEventListener('storage', (e) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') consumePendingApp();
 });
-// Settings > AI Providers can hide or modify providers; follow changes live.
+// Settings > AI Providers can hide, modify, or change default models; follow live.
 window.addEventListener('storage', async (e) => {
+  if (e.key === MODEL_STORAGE_KEY && e.newValue) {
+    activeModel = usableModel(e.newValue);
+    syncAllModelSelects();
+    syncAssistantName();
+    return;
+  }
   if (e.key !== HIDDEN_PROVIDERS_KEY && e.key !== CLI_PROVIDERS_SYNC_KEY) return;
   models = visibleModels(await fetchModels());
   activeModel = usableModel(activeModel);

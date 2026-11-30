@@ -247,8 +247,6 @@ class GrokWebBarInjector : public content::WebContentsObserver,
       : content::WebContentsObserver(contents),
         content::WebContentsUserData<GrokWebBarInjector>(*contents) {
     RedirectLegacyNewTabIfNeeded(contents);
-    ScheduleInject();
-    ScheduleStartupBurst();
   }
 
   bool ShouldInject(content::WebContents* /*contents*/) const {
@@ -266,24 +264,6 @@ class GrokWebBarInjector : public content::WebContentsObserver,
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&GrokWebBarInjector::MaybeInject,
                                   weak_factory_.GetWeakPtr()));
-  }
-
-  void ScheduleStartupBurst() {
-    static constexpr int kBurstDelaysMs[] = {100,  400,  1000, 2000,
-                                             4000, 8000, 15000};
-    for (int delay_ms : kBurstDelaysMs) {
-      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-          FROM_HERE,
-          base::BindOnce(&GrokWebBarInjector::BurstInject,
-                         weak_factory_.GetWeakPtr()),
-          base::Milliseconds(delay_ms));
-    }
-  }
-
-  void BurstInject() {
-    if (!ShouldInject(web_contents()))
-      return;
-    MaybeInject();
   }
 
   void MaybeInject() {

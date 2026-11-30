@@ -143,7 +143,7 @@ void CaptureTabScreenshot(
   ui::GrabViewSnapshot(
       web_contents->GetNativeView(), region,
       base::BindOnce(
-          [](content::WebContents* wc,
+          [](base::WeakPtr<content::WebContents> wc,
              base::OnceCallback<void(base::DictValue)> cb, gfx::Image image) {
             if (!image.IsEmpty()) {
               scoped_refptr<base::RefCountedMemory> png = image.As1xPNGBytes();
@@ -153,9 +153,15 @@ void CaptureTabScreenshot(
                 return;
               }
             }
-            CaptureViaCompositor(wc, std::move(cb));
+            if (!wc) {
+              base::DictValue err;
+              err.Set("error", "tab closed");
+              std::move(cb).Run(std::move(err));
+              return;
+            }
+            CaptureViaCompositor(wc.get(), std::move(cb));
           },
-          web_contents, std::move(callback)));
+          web_contents->GetWeakPtr(), std::move(callback)));
 }
 
 }  // namespace agent_gateway

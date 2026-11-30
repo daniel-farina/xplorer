@@ -151,7 +151,7 @@ function createStreamBubble(box) {
   wrap.innerHTML = `
     <details class="thinking-panel" open>
       <summary>✦ Thinking</summary>
-      <div class="thinking-text">Grok is working…</div>
+      <div class="thinking-text">Xplor AI is working…</div>
     </details>
     <div class="answer-panel hidden">
       <div class="answer msg assistant markdown"></div>
@@ -196,13 +196,36 @@ async function loadApp() {
   pathEl.title = app.path || '';
   $('#app-icon').src = `/api/apps/${encodeURIComponent(appId)}/icon`;
   updateStatus(app.status);
-  if (app.runtime_port) {
-    pathEl.textContent = `localhost:${app.runtime_port}`;
-    pathEl.title = app.open_url || app.runtime_url || app.path || '';
-  }
+  pathEl.textContent = app.path || `/run/${appId}/`;
+  pathEl.title = app.open_url || app.path || '';
   updateOpenTabLink();
   updateExportButton();
   $('#export-app').onclick = exportAppZip;
+  const pinBtn = $('#pin-app-sidebar');
+  if (pinBtn) {
+    pinBtn.onclick = async () => {
+      try {
+        const s = await fetchSettings();
+        const cur = Array.isArray(s.pinned_apps) ? [...s.pinned_apps] : [];
+        const appUrl = app.open_url || `${location.origin}/run/${encodeURIComponent(appId)}/`;
+        if (cur.some((f) => f.url === appUrl)) {
+          pinBtn.textContent = 'Already pinned';
+          setTimeout(() => { pinBtn.textContent = 'Pin to sidebar'; }, 1500);
+          return;
+        }
+        cur.push({
+          id: String(cur.length + 1),
+          label: (app.name || 'App').slice(0, 40),
+          url: appUrl,
+        });
+        await saveSettings({ pinned_apps: cur });
+        pinBtn.textContent = 'Pinned ✓';
+        setTimeout(() => { pinBtn.textContent = 'Pin to sidebar'; }, 1500);
+      } catch (e) {
+        alert(e.message || 'Could not pin app');
+      }
+    };
+  }
   if (!window.__xplorerExportHotkey) {
     window.__xplorerExportHotkey = true;
     document.addEventListener('keydown', (e) => {
@@ -231,6 +254,12 @@ async function loadApp() {
   await loadConversation();
   await loadPreview();
 
+  const directPrompt = params.get('prompt');
+  if (directPrompt && directPrompt.trim()) {
+    history.replaceState(null, '', `/app?id=${encodeURIComponent(appId)}`);
+    await runAgentStream({ text: directPrompt.trim(), mode: 'message' });
+    return;
+  }
   if (params.get('autobuild') === '1') {
     const raw = sessionStorage.getItem('xplorer_app_build');
     sessionStorage.removeItem('xplorer_app_build');
@@ -294,7 +323,7 @@ async function loadPreview() {
       preview.appendChild(placeholder);
     }
     placeholder.textContent =
-      'No index.html yet. Grok will build the app here — watch the chat for live progress.';
+      'No index.html yet. Xplor AI will build the app here — watch the chat for live progress.';
     preview.querySelectorAll('iframe').forEach((f) => f.remove());
     return;
   }
@@ -355,7 +384,7 @@ let shownName = null;
 // the first build finishes; the user can click it to rename.
 function showAppName() {
   const name = app?.name || 'App';
-  document.title = `${name} — Grok Build`;
+  document.title = `${name} — Xplor`;
   const el = $('#app-title');
   if (el && document.activeElement !== el) el.textContent = name;
   if (shownName !== null && shownName !== name) {
@@ -424,10 +453,13 @@ async function refreshApp() {
 
 async function runAgentStream({ text, mode = 'message' }) {
   if (busy || !app || !text) return;
-  if (!(await ensureGrokReady())) return;  // Grok Build required to build apps
+  const activeModel = getStoredModel() || '';
+  if (!(await ensureGrokReady(activeModel))) return;
   const endpoint = mode === 'build' ? 'build/stream' : 'message/stream';
   busy = true;
   $('#chat-send').disabled = true;
+  const stopBtn = $('#chat-stop');
+  if (stopBtn) stopBtn.hidden = false;
   updateStatus('building');
 
   const box = $('#chat-messages');
@@ -441,10 +473,12 @@ async function runAgentStream({ text, mode = 'message' }) {
   let sawAnswer = false;
 
   try {
+    const payload = mode === 'build' ? { prompt: text } : { message: text };
+    if (activeModel) payload.model = activeModel;
     const r = await fetch(`/api/apps/${encodeURIComponent(appId)}/${endpoint}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(mode === 'build' ? { prompt: text } : { message: text }),
+      body: JSON.stringify(payload),
     });
     if (!r.ok || !r.body) {
       const err = await r.json().catch(() => ({}));
@@ -498,7 +532,7 @@ async function runAgentStream({ text, mode = 'message' }) {
           ui.thinkingText.textContent = (thinkingText || '') +
             (thinkingText ? '\n\n' : '') + '— Reached max turns (still working in background)';
         } else if (evt.type === 'error') {
-          throw new Error(evt.error || 'Grok build failed');
+          throw new Error(evt.error || 'App build failed');
         }
       }
     }
@@ -527,8 +561,18 @@ async function runAgentStream({ text, mode = 'message' }) {
   } finally {
     busy = false;
     $('#chat-send').disabled = false;
+    const stopBtn = $('#chat-stop');
+    if (stopBtn) stopBtn.hidden = true;
   }
 }
+
+$('#chat-stop')?.addEventListener('click', async () => {
+  const convId = app?.conversation_id;
+  if (!convId) return;
+  try {
+    await fetch(`/api/conversations/${encodeURIComponent(convId)}/stop`, { method: 'POST' });
+  } catch { /* ignore */ }
+});
 
 async function pollWhileBuilding() {
   const box = $('#chat-messages');
@@ -536,11 +580,12 @@ async function pollWhileBuilding() {
   if (!notice) {
     notice = document.createElement('div');
     notice.className = 'msg assistant building-notice';
-    notice.textContent = 'Grok is building… (stream running elsewhere — refreshing chat)';
+    notice.textContent = 'Building… (stream running elsewhere — refreshing chat)';
     box.appendChild(notice);
   }
   while (app?.status === 'building' && !busy) {
-    await new Promise((r) => setTimeout(r, 2000));
+    await new Promise((r) => setTimeout(r, 2500));
+    if (document.visibilityState !== 'visible') continue;
     await loadConversation();
     await refreshApp();
     if (app.status !== 'building') {
@@ -610,14 +655,27 @@ loadApp().catch((e) => {
 });
 
 let __lastStatus = null;
+let __lastReady = false;
+let __lastUpdatedAt = null;
+let __appPollInFlight = false;
 setInterval(async () => {
-  if (!appId || busy) return;
+  if (!appId || busy || __appPollInFlight || document.visibilityState !== 'visible') return;
+  __appPollInFlight = true;
   try {
     await refreshApp();
     const status = app?.status;
-    if (__lastStatus === 'building' && status !== 'building') {
-      await loadPreview();  // side-panel-driven build finished -> reload canvas
+    const ready = !!app?.runtime_ready;
+    const updatedAt = app?.updated_at || null;
+    const flippedReady = (!__lastReady && ready);
+    const finishedBuild = (__lastStatus === 'building' && status !== 'building');
+    const updatedReady = (ready && __lastUpdatedAt && updatedAt && updatedAt !== __lastUpdatedAt && !$('#app-preview iframe'));
+    if (finishedBuild || flippedReady || updatedReady) {
+      await loadPreview();
     }
     __lastStatus = status;
-  } catch { /* ignore */ }
+    __lastReady = ready;
+    __lastUpdatedAt = updatedAt;
+  } catch { /* ignore */ } finally {
+    __appPollInFlight = false;
+  }
 }, 3000);

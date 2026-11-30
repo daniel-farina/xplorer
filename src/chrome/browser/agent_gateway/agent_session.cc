@@ -106,6 +106,12 @@ AgentSession::~AgentSession() {
 void AgentSession::SendCommand(const std::string& method,
                                base::DictValue params,
                                ResultCallback cb) {
+  if (!host_) {
+    base::DictValue err;
+    err.Set("error", "tab detached");
+    std::move(cb).Run(std::move(err));
+    return;
+  }
   int id = next_id_++;
   pending_[id] = std::move(cb);
   base::DictValue msg;
@@ -200,15 +206,17 @@ void AgentSession::Navigate(const std::string& url, ResultCallback cb) {
   SendCommand(
       "Page.enable", base::DictValue(),
       base::BindOnce(
-          [](AgentSession* self, std::string url, base::DictValue) {
+          [](base::WeakPtr<AgentSession> self, std::string url,
+             base::DictValue) {
+            if (!self)
+              return;
             base::DictValue params;
             params.Set("url", url);
             self->SendCommand(
                 "Page.navigate", std::move(params),
-                base::BindOnce(&AgentSession::OnNavigateAck,
-                               self->weak_factory_.GetWeakPtr()));
+                base::BindOnce(&AgentSession::OnNavigateAck, self));
           },
-          this, url));
+          weak_factory_.GetWeakPtr(), url));
 }
 
 void AgentSession::OnNavigateAck(base::DictValue result) {
@@ -285,7 +293,14 @@ void AgentSession::Click(const std::string& selector, ResultCallback cb) {
            "return JSON.stringify({x: r.x + r.width/2, y: r.y + r.height/2});"
            "})()",
        base::BindOnce(
-           [](AgentSession* self, ResultCallback cb, base::DictValue r) {
+           [](base::WeakPtr<AgentSession> self, ResultCallback cb,
+              base::DictValue r) {
+             if (!self) {
+               base::DictValue err;
+               err.Set("error", "tab detached");
+               std::move(cb).Run(std::move(err));
+               return;
+             }
              const std::string* val =
                  r.FindStringByDottedPath("result.value");
              auto pt = val ? base::JSONReader::ReadDict(*val,
@@ -299,21 +314,36 @@ void AgentSession::Click(const std::string& selector, ResultCallback cb) {
              }
              double x = pt->FindDouble("x").value_or(0);
              double y = pt->FindDouble("y").value_or(0);
-             for (const char* type : {"mousePressed", "mouseReleased"}) {
-               base::DictValue p;
-               p.Set("type", type);
-               p.Set("x", x);
-               p.Set("y", y);
-               p.Set("button", "left");
-               p.Set("clickCount", 1);
-               self->SendCommand("Input.dispatchMouseEvent", std::move(p),
-                                 base::DoNothing());
-             }
-             base::DictValue ok;
-             ok.Set("clicked", true);
-             std::move(cb).Run(std::move(ok));
+             base::DictValue press;
+             press.Set("type", "mousePressed");
+             press.Set("x", x);
+             press.Set("y", y);
+             press.Set("button", "left");
+             press.Set("clickCount", 1);
+             self->SendCommand("Input.dispatchMouseEvent", std::move(press),
+                               base::DoNothing());
+
+             base::DictValue release;
+             release.Set("type", "mouseReleased");
+             release.Set("x", x);
+             release.Set("y", y);
+             release.Set("button", "left");
+             release.Set("clickCount", 1);
+             self->SendCommand(
+                 "Input.dispatchMouseEvent", std::move(release),
+                 base::BindOnce(
+                     [](ResultCallback done, base::DictValue res) {
+                       if (res.FindString("error")) {
+                         std::move(done).Run(std::move(res));
+                         return;
+                       }
+                       base::DictValue ok;
+                       ok.Set("clicked", true);
+                       std::move(done).Run(std::move(ok));
+                     },
+                     std::move(cb)));
            },
-           this, std::move(cb)));
+           weak_factory_.GetWeakPtr(), std::move(cb)));
 }
 
 namespace {
@@ -352,18 +382,33 @@ void AgentSession::Press(const std::string& key, ResultCallback cb) {
     return;
   }
   // keyDown (rawKeyDown so it isn't treated as character input) then keyUp.
-  for (const char* type : {"rawKeyDown", "keyUp"}) {
-    base::DictValue p;
-    p.Set("type", type);
-    p.Set("windowsVirtualKeyCode", info->vk);
-    p.Set("nativeVirtualKeyCode", info->vk);
-    p.Set("key", info->key);
-    p.Set("code", info->code);
-    SendCommand("Input.dispatchKeyEvent", std::move(p), base::DoNothing());
-  }
-  base::DictValue ok;
-  ok.Set("pressed", key);
-  std::move(cb).Run(std::move(ok));
+  base::DictValue down;
+  down.Set("type", "rawKeyDown");
+  down.Set("windowsVirtualKeyCode", info->vk);
+  down.Set("nativeVirtualKeyCode", info->vk);
+  down.Set("key", info->key);
+  down.Set("code", info->code);
+  SendCommand("Input.dispatchKeyEvent", std::move(down), base::DoNothing());
+
+  base::DictValue up;
+  up.Set("type", "keyUp");
+  up.Set("windowsVirtualKeyCode", info->vk);
+  up.Set("nativeVirtualKeyCode", info->vk);
+  up.Set("key", info->key);
+  up.Set("code", info->code);
+  SendCommand(
+      "Input.dispatchKeyEvent", std::move(up),
+      base::BindOnce(
+          [](std::string key_name, ResultCallback done, base::DictValue res) {
+            if (res.FindString("error")) {
+              std::move(done).Run(std::move(res));
+              return;
+            }
+            base::DictValue ok;
+            ok.Set("pressed", std::move(key_name));
+            std::move(done).Run(std::move(ok));
+          },
+          key, std::move(cb)));
 }
 
 void AgentSession::Type(const std::string& selector,
@@ -371,8 +416,14 @@ void AgentSession::Type(const std::string& selector,
                         ResultCallback cb) {
   Click(selector,
         base::BindOnce(
-            [](AgentSession* self, std::string text, ResultCallback cb,
-               base::DictValue r) {
+            [](base::WeakPtr<AgentSession> self, std::string text,
+               ResultCallback cb, base::DictValue r) {
+              if (!self) {
+                base::DictValue err;
+                err.Set("error", "tab detached");
+                std::move(cb).Run(std::move(err));
+                return;
+              }
               if (r.FindString("error")) {
                 std::move(cb).Run(std::move(r));
                 return;
@@ -382,7 +433,7 @@ void AgentSession::Type(const std::string& selector,
               self->SendCommand("Input.insertText", std::move(p),
                                 std::move(cb));
             },
-            this, text, std::move(cb)));
+            weak_factory_.GetWeakPtr(), text, std::move(cb)));
 }
 
 }  // namespace agent_gateway

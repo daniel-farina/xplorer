@@ -9,7 +9,13 @@
 #include "chrome/browser/ui/views/xplorer/xplorer_settings_nav.h"
 #include "chrome/browser/ui/views/xplorer/xplorer_sidebar_section_label.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/strings/escape.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
+#include "chrome/browser/agent_gateway/browser_api.h"
+#include "chrome/browser/agent_gateway/tab_ownership.h"
 
 #include <memory>
 #include <string>
@@ -41,6 +47,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/singleton_tabs.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/favicon/core/large_icon_service.h"
@@ -110,7 +117,7 @@ namespace xplorer {
 
 namespace {
 
-constexpr gfx::Insets kHeaderMargins = gfx::Insets::TLBR(8, 8, 2, 8);
+constexpr gfx::Insets kHeaderMargins = gfx::Insets::TLBR(6, 8, 2, 8);
 constexpr gfx::Insets kSectionLabelMargins = gfx::Insets::TLBR(14, 10, 2, 8);
 constexpr int kSpaceSwatchSize = 16;
 constexpr int kPinSize = 34;
@@ -259,19 +266,19 @@ class PinnedAppButton : public views::ImageButton,
         ShowTextPrompt(
             this, u"Rename", name_,
             base::BindOnce(
-                [](XplorerSidebarChromeView* owner, GURL url,
+                [](base::WeakPtr<XplorerSidebarChromeView> owner, GURL url,
                    std::u16string text) {
                   if (owner && !text.empty()) {
                     owner->RenameFavorite(url, text);
                   }
                 },
-                owner_.get(), url_));
+                owner_->GetWeakPtr(), url_));
         break;
       case 5:
         ShowTextPrompt(
             this, u"Edit pinned page", base::UTF8ToUTF16(url_.spec()),
             base::BindOnce(
-                [](XplorerSidebarChromeView* owner, GURL url,
+                [](base::WeakPtr<XplorerSidebarChromeView> owner, GURL url,
                    std::u16string text) {
                   if (!owner) {
                     return;
@@ -281,7 +288,7 @@ class PinnedAppButton : public views::ImageButton,
                     owner->SetFavoriteUrl(url, next);
                   }
                 },
-                owner_.get(), url_));
+                owner_->GetWeakPtr(), url_));
         break;
       case 6:
         owner_->OpenFavoriteInSplit(url_);
@@ -295,16 +302,28 @@ class PinnedAppButton : public views::ImageButton,
         }
         break;
       case 9:
-        owner_->RemoveFavorite(url_);
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(&XplorerSidebarChromeView::RemoveFavorite,
+                           owner_->GetWeakPtr(), url_));
         break;
       case 23:
-        owner_->AddFavoriteFromActiveTab();
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(&XplorerSidebarChromeView::AddFavoriteFromActiveTab,
+                           owner_->GetWeakPtr()));
         break;
       case 21:
-        owner_->MoveFavoriteBy(url_, -1);
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(&XplorerSidebarChromeView::MoveFavoriteBy,
+                           owner_->GetWeakPtr(), url_, -1));
         break;
       case 22:
-        owner_->MoveFavoriteBy(url_, 1);
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(&XplorerSidebarChromeView::MoveFavoriteBy,
+                           owner_->GetWeakPtr(), url_, 1));
         break;
       case 10: {
         content::WebContents* active = owner_->ActiveWebContents();
@@ -313,14 +332,21 @@ class PinnedAppButton : public views::ImageButton,
         }
         const GURL next = active->GetVisibleURL();
         if (next.is_valid() && next.SchemeIsHTTPOrHTTPS()) {
-          owner_->SetFavoriteUrl(url_, next);
+          base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE,
+              base::BindOnce(&XplorerSidebarChromeView::SetFavoriteUrl,
+                             owner_->GetWeakPtr(), url_, next));
         }
         break;
       }
       default:
         if (command_id >= 200 &&
             command_id - 200 < static_cast<int>(move_groups_.size())) {
-          owner_->MoveFavoriteToFolder(url_, move_groups_[command_id - 200]);
+          auto grp = move_groups_[command_id - 200];
+          base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+              FROM_HERE,
+              base::BindOnce(&XplorerSidebarChromeView::MoveFavoriteToFolder,
+                             owner_->GetWeakPtr(), url_, grp));
         }
         break;
     }
@@ -660,6 +686,71 @@ class XplorerSpaceSwatch : public views::View {
 BEGIN_METADATA(XplorerSpaceSwatch)
 END_METADATA
 
+class SpaceDotButton : public views::Button {
+  METADATA_HEADER(SpaceDotButton, views::Button)
+
+ public:
+  SpaceDotButton(SkColor color,
+                 bool active,
+                 const std::u16string& name,
+                 PressedCallback callback)
+      : views::Button(std::move(callback)), color_(color), active_(active) {
+    SetPreferredSize(gfx::Size(16, 16));
+    SetTooltipText(name);
+    SetAccessibleName(name);
+  }
+
+  void PaintButtonContents(gfx::Canvas* canvas) override {
+    const gfx::RectF bounds(GetLocalBounds());
+    const gfx::PointF center = bounds.CenterPoint();
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
+    flags.setStyle(cc::PaintFlags::kFill_Style);
+    flags.setColor(active_ ? color_ : SkColorSetA(color_, 0xB8));
+    canvas->DrawCircle(center, active_ ? 5.0f : 4.0f, flags);
+    if (active_) {
+      cc::PaintFlags ring;
+      ring.setAntiAlias(true);
+      ring.setStyle(cc::PaintFlags::kStroke_Style);
+      ring.setStrokeWidth(1.5f);
+      ring.setColor(SidebarInkColor());
+      canvas->DrawCircle(center, 6.8f, ring);
+    }
+  }
+
+ private:
+  SkColor color_;
+  bool active_;
+};
+
+BEGIN_METADATA(SpaceDotButton)
+END_METADATA
+
+std::string SkColorToHex(SkColor color) {
+  return base::StringPrintf("#%02X%02X%02X", SkColorGetR(color),
+                            SkColorGetG(color), SkColorGetB(color));
+}
+
+bool ShouldKeepTabDuringClear(TabStripModel* model, int index) {
+  if (!model || index < 0 || index >= model->count())
+    return true;
+  if (index == model->active_index())
+    return true;
+  if (model->IsTabPinned(index) || model->GetTabGroupForTab(index).has_value())
+    return true;
+  content::WebContents* wc = model->GetWebContentsAt(index);
+  if (!wc || wc->IsCurrentlyAudible())
+    return true;
+  if (auto* own = agent_gateway::TabOwnership::Get(wc)) {
+    if (own->bookmark_node_id != 0 || !own->owner.empty())
+      return true;
+  }
+  const GURL url = wc->GetVisibleURL();
+  if (IsInternalPage(url))
+    return true;
+  return false;
+}
+
 class XplorerUrlField : public views::Textfield {
   METADATA_HEADER(XplorerUrlField, views::Textfield)
 
@@ -703,21 +794,29 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
   pins_->SetVisible(false);
 
   auto* header = AddChildView(std::make_unique<views::View>());
+  space_header_ = header;
   auto* header_layout =
       header->SetLayoutManager(std::make_unique<views::BoxLayout>(
-          views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(4, 6),
-          8));
+          views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(2, 4),
+          6));
   header_layout->set_cross_axis_alignment(
       views::BoxLayout::CrossAxisAlignment::kCenter);
   header->SetProperty(views::kMarginsKey, kHeaderMargins);
-  header->SetVisible(false);
+  header->SetVisible(true);
   space_swatch_ = header->AddChildView(std::make_unique<XplorerSpaceSwatch>());
   auto* title = header->AddChildView(std::make_unique<views::Label>(
-      base::UTF8ToUTF16(grok_companion::GetSpaceName())));
+      base::UTF8ToUTF16(grok_companion::GetActiveSpace().name)));
   space_title_ = title;
   title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
-  title->SetFontList(title->font_list().DeriveWithSizeDelta(1).DeriveWithWeight(
+  title->SetFontList(title->font_list().DeriveWithSizeDelta(0).DeriveWithWeight(
       gfx::Font::Weight::SEMIBOLD));
+  header_layout->SetFlexForView(title, 1);
+  space_dots_ = header->AddChildView(std::make_unique<views::View>());
+  auto* dots_layout =
+      space_dots_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 3));
+  dots_layout->set_cross_axis_alignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
 
   // Back, forward, reload, then the address field. This replaces the toolbar
   // that used to sit across the top of the page.
@@ -777,7 +876,7 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
       base::BindRepeating(&XplorerSidebarChromeView::ToggleChat,
                           base::Unretained(this)),
       u"Chat"));
-  chat_button_->SetTooltipText(u"Toggle Grok side panel");
+  chat_button_->SetTooltipText(u"Toggle AI Chat side panel");
   chat_button_->SetImageLabelSpacing(6);
   chat_button_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(5, 10)));
   views::InstallRoundRectHighlightPathGenerator(chat_button_, gfx::Insets(),
@@ -807,15 +906,48 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
   views::InstallRoundRectHighlightPathGenerator(create_button_, gfx::Insets(),
                                                 9.0f);
 
+  // Arc-style Today row: "TODAY" on the left, compact Tidy + Clear on the right.
+  auto* today_row = AddChildView(std::make_unique<views::View>());
+  auto* today_layout =
+      today_row->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 4));
+  today_layout->set_cross_axis_alignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
+  today_row->SetProperty(views::kMarginsKey, kSectionLabelMargins);
   auto* tabs_label =
-      AddChildView(std::make_unique<XplorerSidebarSectionLabel>(u"Today"));
-  tabs_label->SetProperty(views::kMarginsKey, kSectionLabelMargins);
-  today_label_ = tabs_label;
+      today_row->AddChildView(std::make_unique<XplorerSidebarSectionLabel>(u"Today"));
+  today_layout->SetFlexForView(tabs_label, 1);
+
+  auto make_today_action = [](const std::u16string& label,
+                              const std::u16string& tip,
+                              views::Button::PressedCallback cb) {
+    auto btn = std::make_unique<views::LabelButton>(std::move(cb), label);
+    btn->SetTooltipText(tip);
+    btn->SetAccessibleName(tip);
+    btn->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(2, 6)));
+    btn->SetLabelStyle(views::style::STYLE_CAPTION_MEDIUM);
+    views::InstallRoundRectHighlightPathGenerator(btn.get(), gfx::Insets(),
+                                                  6.0f);
+    return btn;
+  };
+  tidy_button_ = today_row->AddChildView(make_today_action(
+      u"Tidy", u"Smart-group loose Today tabs into folders",
+      base::BindRepeating(&XplorerSidebarChromeView::TidyTabs,
+                          base::Unretained(this))));
+  clear_button_ = today_row->AddChildView(make_today_action(
+      u"Clear", u"Archive & close loose Today tabs (keeps active & pinned)",
+      base::BindRepeating(&XplorerSidebarChromeView::ClearTodayTabs,
+                          base::Unretained(this))));
+  today_label_ = today_row;
 
   if (browser_ && browser_->GetTabStripModel()) {
     browser_->GetTabStripModel()->AddObserver(this);
     observing_tabs_ = true;
   }
+  auto_archive_timer_.Start(
+      FROM_HERE, base::Minutes(15),
+      base::BindRepeating(&XplorerSidebarChromeView::SweepAutoArchiveTabs,
+                          base::Unretained(this)));
   onboarding_subscription_ = grok_companion::AddOnboardingChangedCallback(
       base::BindRepeating(&XplorerSidebarChromeView::ReloadChrome,
                           base::Unretained(this)));
@@ -823,6 +955,8 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
   if (nav) {
     nav->SetVisible(false);
   }
+  if (space_header_)
+    ReorderChildView(space_header_, 0);
   if (tools_)
     ReorderChildView(tools_, 1);
   if (pins_)
@@ -830,12 +964,14 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
 
   HostExtensions();
   set_context_menu_controller(this);
-  tone_timer_.Start(FROM_HERE, base::Seconds(1),
-                    base::BindRepeating(&XplorerSidebarChromeView::ApplySidebarTone,
-                                        base::Unretained(this)));
   ReloadChrome();
   UpdateUrlField();
   UpdateNavButtons();
+}
+
+void XplorerSidebarChromeView::OnThemeChanged() {
+  views::View::OnThemeChanged();
+  ApplySidebarTone();
 }
 
 XplorerSidebarChromeView::~XplorerSidebarChromeView() {
@@ -895,8 +1031,15 @@ void XplorerSidebarChromeView::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,
     const TabStripSelectionChange& selection) {
-  if (selection.active_tab_changed())
+  if (selection.active_tab_changed()) {
     UpdateUrlField();
+    if (content::WebContents* active =
+            tab_strip_model ? tab_strip_model->GetActiveWebContents()
+                            : nullptr) {
+      agent_gateway::TabOwnership::GetOrCreate(active)->last_active_at =
+          base::Time::Now();
+    }
+  }
   UpdateNavButtons();
   UpdateTodayLabel();
   if (change.type() == TabStripModelChange::kInserted) {
@@ -998,7 +1141,8 @@ void XplorerSidebarChromeView::HostExtensions() {
       browser_view->toolbar()->extensions_container();
   if (!extensions || extensions->parent() == tools_)
     return;
-  extensions->parent()->RemoveChildView(extensions);
+  if (extensions->parent())
+    extensions->parent()->RemoveChildView(extensions);
   tools_->AddChildView(extensions);
   extensions->SetVisible(true);
   extensions_view_ = extensions;
@@ -1074,8 +1218,133 @@ void XplorerSidebarChromeView::NavigateFromField() {
 void XplorerSidebarChromeView::NavigateFromText(const std::u16string& text) {
   if (!browser_ || !profile_)
     return;
-  if (text.empty())
+  std::string utf8;
+  base::TrimWhitespaceASCII(base::UTF16ToUTF8(text), base::TRIM_ALL, &utf8);
+  if (utf8.empty())
     return;
+
+  auto clear_focus = [&]() {
+    if (url_field_) {
+      if (auto* focus = url_field_->GetFocusManager())
+        focus->ClearFocus();
+    }
+  };
+
+  // Arc-style Command Bar: `> command`
+  if (utf8[0] == '>') {
+    std::string cmd;
+    base::TrimWhitespaceASCII(utf8.substr(1), base::TRIM_ALL, &cmd);
+    const std::string lower = base::ToLowerASCII(cmd);
+    if (lower == "copy" || lower == "copy url" || lower == "copy link") {
+      CopyCurrentUrl();
+      clear_focus();
+      return;
+    }
+    if (lower == "split" || lower == "split view" || lower == "new split") {
+      RunCommand(IDC_NEW_SPLIT_TAB);
+      clear_focus();
+      return;
+    }
+    if (lower == "tidy" || lower == "tidy tabs" || lower == "organize" ||
+        lower == "organize tabs") {
+      TidyTabs();
+      clear_focus();
+      return;
+    }
+    if (lower == "clear" || lower == "clear today" ||
+        lower == "archive today") {
+      ClearTodayTabs();
+      clear_focus();
+      return;
+    }
+    if (lower == "chat" || lower == "ai" || lower == "side panel") {
+      ToggleChat();
+      clear_focus();
+      return;
+    }
+    if (lower == "apps" || lower == "build app") {
+      const GURL apps_url = grok_companion::GetCompanionURL().Resolve("/apps");
+      NavigateParams params(browser_, apps_url, ui::PAGE_TRANSITION_TYPED);
+      params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+      Navigate(&params);
+      clear_focus();
+      return;
+    }
+    if (lower == "settings" || lower == "preferences") {
+      OpenXplorerSettings(browser_, {}, /*in_new_tab=*/true);
+      clear_focus();
+      return;
+    }
+    if (lower == "dark" || lower == "light" || lower == "system") {
+      agent_gateway::BrowserApi::SetTheme(lower, base::DoNothing());
+      clear_focus();
+      return;
+    }
+    if (base::StartsWith(lower, "space ")) {
+      std::string space_name;
+      base::TrimWhitespaceASCII(cmd.substr(6), base::TRIM_ALL, &space_name);
+      if (!space_name.empty()) {
+        const std::string want = base::ToLowerASCII(space_name);
+        for (const auto& sp : grok_companion::GetSpaces()) {
+          if (base::ToLowerASCII(sp.name) == want) {
+            SwitchToSpace(sp.id);
+            clear_focus();
+            return;
+          }
+        }
+        const std::string created =
+            grok_companion::UpsertSpace("", space_name, "");
+        if (!created.empty())
+          SwitchToSpace(created);
+      }
+      clear_focus();
+      return;
+    }
+  }
+
+  // Quick search engine bangs: `@google query`, `@grok query`, `@ddg query`, etc.
+  if (utf8[0] == '@') {
+    const size_t sp = utf8.find(' ');
+    if (sp != std::string::npos && sp > 1) {
+      const std::string bang = base::ToLowerASCII(utf8.substr(1, sp - 1));
+      std::string query;
+      base::TrimWhitespaceASCII(utf8.substr(sp + 1), base::TRIM_ALL, &query);
+      if (!query.empty()) {
+        const std::string enc =
+            base::EscapeQueryParamValue(query, /*use_plus=*/true);
+        std::string target;
+        if (bang == "g" || bang == "google")
+          target = "https://www.google.com/search?q=" + enc;
+        else if (bang == "grok")
+          target = "https://grok.com/?q=" + enc;
+        else if (bang == "ddg" || bang == "duck" || bang == "duckduckgo")
+          target = "https://duckduckgo.com/?q=" + enc;
+        else if (bang == "brave")
+          target = "https://search.brave.com/search?q=" + enc;
+        else if (bang == "bing")
+          target = "https://www.bing.com/search?q=" + enc;
+        else if (bang == "pplx" || bang == "perplexity")
+          target = "https://www.perplexity.ai/search?q=" + enc;
+        else if (bang == "kagi")
+          target = "https://kagi.com/search?q=" + enc;
+        else if (bang == "sp" || bang == "startpage")
+          target = "https://www.startpage.com/sp/search?query=" + enc;
+        else if (bang == "ai" || bang == "xplor")
+          target = grok_companion::GetCompanionURL().spec() + "?q=" + enc;
+        if (!target.empty()) {
+          GURL url(target);
+          if (NavigationAllowed(url)) {
+            NavigateParams params(browser_, url, ui::PAGE_TRANSITION_TYPED);
+            params.disposition = WindowOpenDisposition::CURRENT_TAB;
+            Navigate(&params);
+            clear_focus();
+            return;
+          }
+        }
+      }
+    }
+  }
+
   AutocompleteClassifier* classifier =
       AutocompleteClassifierFactory::GetForProfile(profile_);
   if (!classifier)
@@ -1089,8 +1358,7 @@ void XplorerSidebarChromeView::NavigateFromText(const std::u16string& text) {
                         ui::PAGE_TRANSITION_TYPED);
   params.disposition = WindowOpenDisposition::CURRENT_TAB;
   Navigate(&params);
-  if (auto* focus = url_field_->GetFocusManager())
-    focus->ClearFocus();
+  clear_focus();
 }
 
 void XplorerSidebarChromeView::UpdateUrlField() {
@@ -1122,8 +1390,27 @@ void XplorerSidebarChromeView::UpdateNavButtons() {
 }
 
 void XplorerSidebarChromeView::ReloadChrome() {
-  if (auto* swatch = static_cast<XplorerSpaceSwatch*>(space_swatch_.get()))
-    swatch->SetSwatchColor(ParseThemeColor(grok_companion::GetThemeColor()));
+  const grok_companion::SpaceConfig active = grok_companion::GetActiveSpace();
+  if (auto* swatch = static_cast<XplorerSpaceSwatch*>(space_swatch_.get())) {
+    swatch->SetSwatchColor(ParseThemeColor(active.color));
+  }
+  if (space_title_) {
+    space_title_->SetText(base::UTF8ToUTF16(active.name));
+  }
+  RebuildSpaceSwitcher();
+  if (!last_applied_space_id_.empty() && last_applied_space_id_ != active.id) {
+    if (profile_) {
+      if (ThemeService* theme = ThemeServiceFactory::GetForProfile(profile_)) {
+        if (active.color.empty()) {
+          theme->SetUserColor(std::nullopt);
+        } else {
+          theme->SetUserColorAndBrowserColorVariant(
+              ParseThemeColor(active.color), panel_variant_);
+        }
+      }
+    }
+  }
+  last_applied_space_id_ = active.id;
   if (!pins_)
     return;
   pins_->RemoveAllChildViews();
@@ -1169,14 +1456,22 @@ void XplorerSidebarChromeView::ShowContextMenuForViewImpl(
 }
 
 bool XplorerSidebarChromeView::IsCommandIdEnabled(int command_id) const {
-  if (command_id == 15) {
+  if (command_id == 15 || command_id == 17) {
     content::WebContents* active = ActiveWebContents();
     return active && active->GetVisibleURL().SchemeIsHTTPOrHTTPS();
+  }
+  if (command_id == 22) {
+    return grok_companion::GetSpaces().size() > 1;
   }
   return true;
 }
 
 bool XplorerSidebarChromeView::IsCommandIdChecked(int command_id) const {
+  if (command_id >= 300 &&
+      command_id - 300 < static_cast<int>(menu_space_ids_.size())) {
+    return menu_space_ids_[command_id - 300] ==
+           grok_companion::GetActiveSpaceId();
+  }
   if (command_id == 30) {
     return true;
   }
@@ -1214,6 +1509,7 @@ void XplorerSidebarChromeView::ApplyPanelColor(SkColor color) {
   if (ThemeService* theme = ThemeServiceFactory::GetForProfile(profile_)) {
     theme->SetUserColorAndBrowserColorVariant(color, panel_variant_);
   }
+  grok_companion::SetThemeColor(SkColorToHex(color));
 }
 
 void XplorerSidebarChromeView::ShowSpaceMenu(const gfx::Point& point) {
@@ -1222,8 +1518,25 @@ void XplorerSidebarChromeView::ShowSpaceMenu(const gfx::Point& point) {
       panel_variant_ = theme->GetBrowserColorVariant();
     }
   }
+  spaces_menu_ = std::make_unique<ui::SimpleMenuModel>(this);
+  menu_space_ids_.clear();
+  const auto spaces = grok_companion::GetSpaces();
+  for (size_t i = 0; i < spaces.size(); ++i) {
+    const int cmd = 300 + static_cast<int>(i);
+    spaces_menu_->AddCheckItem(cmd, base::UTF8ToUTF16(spaces[i].name));
+    spaces_menu_->SetIcon(
+        spaces_menu_->GetItemCount() - 1,
+        ui::ImageModel::FromImageSkia(
+            SwatchDot(ParseThemeColor(spaces[i].color))));
+    menu_space_ids_.push_back(spaces[i].id);
+  }
+  spaces_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
+  spaces_menu_->AddItem(21, u"New Space…");
+  spaces_menu_->AddItem(1, u"Rename Space…");
+  spaces_menu_->AddItem(22, u"Delete Current Space");
+
   theme_menu_ = std::make_unique<ui::SimpleMenuModel>(this);
-  theme_menu_->AddCheckItem(39, u"Chrome default");
+  theme_menu_->AddCheckItem(39, u"System default");
   theme_menu_->AddSeparator(ui::NORMAL_SEPARATOR);
   for (const PanelColor& choice : kPanelColors) {
     theme_menu_->AddCheckItem(choice.command, choice.name);
@@ -1264,8 +1577,14 @@ void XplorerSidebarChromeView::ShowSpaceMenu(const gfx::Point& point) {
   profile_menu_->AddItem(14, u"Manage Profiles");
 
   menu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
+  menu_model_->AddSubMenu(0, u"Spaces", spaces_menu_.get());
+  menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
   menu_model_->AddItem(15, u"Add Favorite");
+  menu_model_->AddItem(17, u"Copy Current URL");
   menu_model_->AddItem(10, u"New Folder");
+  menu_model_->AddItem(18, u"Tidy Tabs");
+  menu_model_->AddItem(19, u"Clear Today Tabs");
+  menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
   menu_model_->AddSubMenu(0, u"Panel Color", theme_menu_.get());
   menu_model_->AddSubMenu(0, u"Set Profile", profile_menu_.get());
   menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
@@ -1291,6 +1610,9 @@ void XplorerSidebarChromeView::ShowCreateMenu(const gfx::Point& point) {
   menu_model_->AddItem(10, u"New Folder");
   menu_model_->AddItem(15, u"Add Favorite");
   menu_model_->AddItem(12, u"New Split");
+  menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
+  menu_model_->AddItem(17, u"Copy Current URL");
+  menu_model_->AddItem(21, u"New Space…");
   menu_runner_ = std::make_unique<views::MenuRunner>(
       menu_model_.get(), views::MenuRunner::HAS_MNEMONICS);
   menu_runner_->RunMenuAt(GetWidget(), nullptr, anchor,
@@ -1306,6 +1628,21 @@ void XplorerSidebarChromeView::ExecuteCommand(int command_id, int event_flags) {
     case 16:
       OpenXplorerSettings(browser_, {}, /*in_new_tab=*/true);
       break;
+    case 17:
+      CopyCurrentUrl();
+      break;
+    case 18:
+      TidyTabs();
+      break;
+    case 19:
+      ClearTodayTabs();
+      break;
+    case 21:
+      PromptNewSpace();
+      break;
+    case 22:
+      DeleteActiveSpace();
+      break;
     case 39:
       if (profile_) {
         if (ThemeService* theme =
@@ -1313,6 +1650,7 @@ void XplorerSidebarChromeView::ExecuteCommand(int command_id, int event_flags) {
           theme->SetUserColor(std::nullopt);
         }
       }
+      grok_companion::SetThemeColor(std::string());
       break;
     case 80:
     case 81:
@@ -1354,12 +1692,139 @@ void XplorerSidebarChromeView::ExecuteCommand(int command_id, int event_flags) {
       AddFavoriteFromActiveTab();
       break;
     default:
+      if (command_id >= 300 &&
+          command_id - 300 < static_cast<int>(menu_space_ids_.size())) {
+        SwitchToSpace(menu_space_ids_[command_id - 300]);
+        break;
+      }
       if (const PanelColor* color = FindPanelColor(command_id)) {
         panel_variant_ = color->variant;
         ApplyPanelColor(color->color);
       }
       break;
   }
+}
+
+void XplorerSidebarChromeView::CopyCurrentUrl() {
+  content::WebContents* active = ActiveWebContents();
+  if (!active)
+    return;
+  const GURL url = active->GetVisibleURL();
+  if (!url.is_valid() || url.IsAboutBlank())
+    return;
+  ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+  writer.WriteText(base::UTF8ToUTF16(url.spec()));
+}
+
+void XplorerSidebarChromeView::TidyTabs() {
+  agent_gateway::BrowserApi::OrganizeTabs(base::DoNothing());
+}
+
+void XplorerSidebarChromeView::ClearTodayTabs() {
+  TabStripModel* model = browser_ ? browser_->GetTabStripModel() : nullptr;
+  if (!model)
+    return;
+  std::vector<content::WebContents*> to_close;
+  for (int i = 0; i < model->count(); ++i) {
+    if (ShouldKeepTabDuringClear(model, i))
+      continue;
+    if (content::WebContents* wc = model->GetWebContentsAt(i))
+      to_close.push_back(wc);
+  }
+  for (content::WebContents* wc : to_close) {
+    const int idx = model->GetIndexOfWebContents(wc);
+    if (idx == TabStripModel::kNoTab || model->count() <= 1)
+      continue;
+    grok_companion::RecordArchivedTab(base::UTF16ToUTF8(wc->GetTitle()),
+                                      wc->GetVisibleURL().spec());
+    model->CloseWebContentsAt(idx, TabCloseTypes::CLOSE_USER_GESTURE);
+  }
+  UpdateTodayLabel();
+}
+
+void XplorerSidebarChromeView::SweepAutoArchiveTabs() {
+  const int hours = grok_companion::GetAutoArchiveHours();
+  if (hours <= 0)
+    return;
+  TabStripModel* model = browser_ ? browser_->GetTabStripModel() : nullptr;
+  if (!model)
+    return;
+  const base::Time cutoff = base::Time::Now() - base::Hours(hours);
+  std::vector<content::WebContents*> stale;
+  for (int i = 0; i < model->count(); ++i) {
+    if (ShouldKeepTabDuringClear(model, i))
+      continue;
+    content::WebContents* wc = model->GetWebContentsAt(i);
+    if (!wc)
+      continue;
+    auto* own = agent_gateway::TabOwnership::GetOrCreate(wc);
+    if (own->last_active_at < cutoff)
+      stale.push_back(wc);
+  }
+  for (content::WebContents* wc : stale) {
+    const int idx = model->GetIndexOfWebContents(wc);
+    if (idx == TabStripModel::kNoTab || model->count() <= 1)
+      continue;
+    grok_companion::RecordArchivedTab(base::UTF16ToUTF8(wc->GetTitle()),
+                                      wc->GetVisibleURL().spec());
+    model->CloseWebContentsAt(idx, TabCloseTypes::CLOSE_NONE);
+  }
+  if (!stale.empty())
+    UpdateTodayLabel();
+}
+
+void XplorerSidebarChromeView::SwitchToSpace(const std::string& space_id) {
+  grok_companion::SetActiveSpace(space_id);
+}
+
+void XplorerSidebarChromeView::PromptNewSpace() {
+  views::View* anchor = space_header_ ? space_header_.get() : this;
+  ShowTextPrompt(
+      anchor, u"New Space", u"",
+      base::BindOnce(
+          [](base::WeakPtr<XplorerSidebarChromeView> self,
+             std::u16string name) {
+            if (!self)
+              return;
+            std::string utf8;
+            base::TrimWhitespaceASCII(base::UTF16ToUTF8(name), base::TRIM_ALL,
+                                      &utf8);
+            if (utf8.empty())
+              return;
+            const auto existing = grok_companion::GetSpaces();
+            const PanelColor& pick =
+                kPanelColors[existing.size() % std::size(kPanelColors)];
+            const std::string id =
+                grok_companion::UpsertSpace("", utf8, SkColorToHex(pick.color));
+            if (!id.empty())
+              self->SwitchToSpace(id);
+          },
+          weak_factory_.GetWeakPtr()));
+}
+
+void XplorerSidebarChromeView::DeleteActiveSpace() {
+  grok_companion::DeleteSpace(grok_companion::GetActiveSpaceId());
+}
+
+void XplorerSidebarChromeView::RebuildSpaceSwitcher() {
+  if (!space_dots_)
+    return;
+  space_dots_->RemoveAllChildViews();
+  const auto spaces = grok_companion::GetSpaces();
+  const std::string active_id = grok_companion::GetActiveSpaceId();
+  if (spaces.size() <= 1) {
+    space_dots_->SetVisible(false);
+    return;
+  }
+  space_dots_->SetVisible(true);
+  for (const auto& sp : spaces) {
+    const SkColor dot_color = ParseThemeColor(sp.color);
+    space_dots_->AddChildView(std::make_unique<SpaceDotButton>(
+        dot_color, sp.id == active_id, base::UTF8ToUTF16(sp.name),
+        base::BindRepeating(&XplorerSidebarChromeView::SwitchToSpace,
+                            base::Unretained(this), sp.id)));
+  }
+  space_dots_->InvalidateLayout();
 }
 
 void XplorerSidebarChromeView::NewFolder() {
@@ -1421,6 +1886,21 @@ void XplorerSidebarChromeView::ApplySidebarTone() {
                                : SkColorSetARGB(0x14, 0x0E, 0x10, 0x15);
   if (space_title_) {
     space_title_->SetEnabledColor(ink);
+  }
+  if (space_dots_) {
+    space_dots_->SchedulePaint();
+  }
+  if (tidy_button_) {
+    tidy_button_->SetEnabledTextColors(muted_ink);
+    tidy_button_->SetTextColor(views::Button::STATE_HOVERED, ink);
+    tidy_button_->SetBackground(
+        views::CreateRoundedRectBackground(pill_bg, 6.0f));
+  }
+  if (clear_button_) {
+    clear_button_->SetEnabledTextColors(muted_ink);
+    clear_button_->SetTextColor(views::Button::STATE_HOVERED, ink);
+    clear_button_->SetBackground(
+        views::CreateRoundedRectBackground(pill_bg, 6.0f));
   }
   if (chat_button_) {
     chat_button_->SetEnabledTextColors(ink);
@@ -1493,6 +1973,16 @@ content::WebContents* XplorerSidebarChromeView::ActiveWebContents() const {
   return browser_->GetTabStripModel()->GetActiveWebContents();
 }
 
+namespace {
+bool SameFavTarget(const GURL& a, const GURL& b) {
+  if (!a.is_valid() || !b.is_valid() || a.host() != b.host())
+    return false;
+  if (a.host() == "127.0.0.1" || a.host() == "localhost" || a.host() == "[::1]")
+    return a.port() == b.port() && a.path() == b.path();
+  return true;
+}
+}  // namespace
+
 content::WebContents* XplorerSidebarChromeView::FindFavoriteTab(
     const GURL& url) const {
   TabStripModel* model = browser_ ? browser_->GetTabStripModel() : nullptr;
@@ -1501,7 +1991,7 @@ content::WebContents* XplorerSidebarChromeView::FindFavoriteTab(
   }
   for (int i = 0; i < model->count(); ++i) {
     content::WebContents* contents = model->GetWebContentsAt(i);
-    if (contents && contents->GetVisibleURL().host() == url.host()) {
+    if (contents && SameFavTarget(contents->GetVisibleURL(), url)) {
       return contents;
     }
   }
@@ -1520,7 +2010,7 @@ void XplorerSidebarChromeView::AddFavoriteFromActiveTab() {
   std::vector<base::DictValue> apps = grok_companion::GetPinnedAppConfigs();
   for (const base::DictValue& app : apps) {
     const std::string* existing = app.FindString("url");
-    if (existing && GURL(*existing).host() == url.host()) {
+    if (existing && SameFavTarget(GURL(*existing), url)) {
       return;
     }
   }
@@ -1615,6 +2105,11 @@ void XplorerSidebarChromeView::OpenFavoriteInSplit(const GURL& url) {
     return;
   }
   const int active = model->active_index();
+  if (active < 0 || model->IsTabPinned(active) ||
+      model->GetSplitForTab(active).has_value()) {
+    OpenFavoriteInNewTab(url);
+    return;
+  }
   model->delegate()->AddTabAt(url, active + 1, true, std::nullopt, false);
   model->AddToNewSplit(
       {active},

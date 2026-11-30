@@ -52,6 +52,9 @@ void SaveCompanionSessions(const base::DictValue& data);
 // to apply the same 409 "conversation is busy" guard the message handler uses.
 bool IsConversationRunActive(const std::string& conv_id);
 
+// Terminate an in-flight run for |conv_id|, if any.
+bool StopConversationRun(const std::string& conv_id);
+
 // Terminate every in-flight grok subprocess. Called from AgentGateway::Shutdown
 // so the now-CONTINUE_ON_SHUTDOWN grok read loops hit EOF and finish promptly
 // instead of leaving orphaned children + a parked worker thread at shutdown.

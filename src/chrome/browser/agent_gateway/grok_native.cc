@@ -240,6 +240,30 @@ void RecordGatewayLog(const std::string& level,
     ring.events.pop_front();
 }
 
+std::vector<base::FilePath> GrokAuthFiles() {
+  std::vector<base::FilePath> files;
+  auto add = [&](base::FilePath path) {
+    if (path.empty())
+      return;
+    if (std::find(files.begin(), files.end(), path) == files.end())
+      files.push_back(path);
+  };
+  // The CLI honors GROK_HOME. This machine also keeps a session in
+  // ~/.grok-apikey. Reading only ~/.grok made a finished login look signed out.
+  if (const char* grok_home = getenv("GROK_HOME"); grok_home && *grok_home)
+    add(base::FilePath::FromUTF8Unsafe(grok_home).AppendASCII("auth.json"));
+  base::FilePath home;
+  if (!base::PathService::Get(base::DIR_HOME, &home) || home.empty()) {
+    if (const char* h = getenv("HOME"); h && *h)
+      home = base::FilePath::FromUTF8Unsafe(h);
+  }
+  if (!home.empty()) {
+    add(home.AppendASCII(".grok-apikey").AppendASCII("auth.json"));
+    add(home.AppendASCII(".grok").AppendASCII("auth.json"));
+  }
+  return files;
+}
+
 namespace {
 // Snapshot the ring (newest last) applying optional source/app filters + limit.
 base::ListValue SnapshotGatewayLogs(const std::string& source_filter,
@@ -434,25 +458,43 @@ bool ServeUiFile(net::HttpServer* server,
   if (!base::ReadFileToString(file, &content))
     return false;
   const char* ctype = "text/html";
-  if (base::EndsWith(name, ".css"))
+  bool cacheable = false;
+  if (base::EndsWith(name, ".css")) {
     ctype = "text/css";
-  else if (base::EndsWith(name, ".js"))
+  } else if (base::EndsWith(name, ".js")) {
     ctype = "application/javascript";
-  else if (base::EndsWith(name, ".ico"))
+  } else if (base::EndsWith(name, ".ico")) {
     ctype = "image/x-icon";
-  else if (base::EndsWith(name, ".png"))
+    cacheable = true;
+  } else if (base::EndsWith(name, ".png")) {
     ctype = "image/png";
-  else if (base::EndsWith(name, ".svg"))
+    cacheable = true;
+  } else if (base::EndsWith(name, ".svg")) {
     ctype = "image/svg+xml";
-  else if (base::EndsWith(name, ".jpg") || base::EndsWith(name, ".jpeg"))
+    cacheable = true;
+  } else if (base::EndsWith(name, ".jpg") || base::EndsWith(name, ".jpeg")) {
     ctype = "image/jpeg";
-  else if (base::EndsWith(name, ".webp"))
+    cacheable = true;
+  } else if (base::EndsWith(name, ".webp")) {
     ctype = "image/webp";
-  SendBytes(server, connection_id, net::HTTP_OK, std::move(content), ctype);
+    cacheable = true;
+  }
+  net::HttpServerResponseInfo resp(net::HTTP_OK);
+  resp.SetBody(std::move(content), ctype);
+  resp.AddHeader("Access-Control-Allow-Origin", "*");
+  if (cacheable)
+    resp.AddHeader("Cache-Control", "public, max-age=3600");
+  server->SendResponse(connection_id, resp, TRAFFIC_ANNOTATION_FOR_TESTS);
   return true;
 }
 
+base::Lock& SessionsFileLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
 base::DictValue LoadSessions() {
+  base::AutoLock lock(SessionsFileLock());
   base::FilePath path = SessionsFile();
   if (path.empty())
     return base::DictValue();
@@ -464,13 +506,19 @@ base::DictValue LoadSessions() {
 }
 
 void SaveSessions(const base::DictValue& data) {
+  base::AutoLock lock(SessionsFileLock());
   base::FilePath path = SessionsFile();
   if (path.empty())
     return;
   base::CreateDirectory(path.DirName());
   std::string json;
-  if (base::JSONWriter::Write(data, &json))
-    base::WriteFile(path, json);
+  if (base::JSONWriter::Write(data, &json)) {
+    base::FilePath tmp = path.AddExtensionASCII("tmp");
+    if (base::WriteFile(tmp, json))
+      base::ReplaceFile(tmp, path, nullptr);
+    else
+      base::WriteFile(path, json);
+  }
 }
 
 constexpr char kDefaultModel[] = "grok-composer-2.5-fast";
@@ -520,7 +568,13 @@ base::FilePath SettingsFile() {
   return xplorer_paths::Resolve("grok_settings.json");
 }
 
+base::Lock& SettingsFileLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
 base::DictValue LoadSettings() {
+  base::AutoLock lock(SettingsFileLock());
   base::FilePath path = SettingsFile();
   if (path.empty())
     return base::DictValue();
@@ -532,13 +586,19 @@ base::DictValue LoadSettings() {
 }
 
 void SaveSettings(const base::DictValue& settings) {
+  base::AutoLock lock(SettingsFileLock());
   base::FilePath path = SettingsFile();
   if (path.empty())
     return;
   base::CreateDirectory(path.DirName());
   std::string json;
-  if (base::JSONWriter::Write(settings, &json))
-    base::WriteFile(path, json);
+  if (base::JSONWriter::Write(settings, &json)) {
+    base::FilePath tmp = path.AddExtensionASCII("tmp");
+    if (base::WriteFile(tmp, json))
+      base::ReplaceFile(tmp, path, nullptr);
+    else
+      base::WriteFile(path, json);
+  }
 }
 
 // Writes the full ordered top-level "bookmarks" list, leaving every other key
@@ -600,6 +660,8 @@ std::string GetSearchHomeMode() {
       return kSearchHomeWeb;
     if (*mode == kSearchHomeWiki)
       return kSearchHomeWiki;
+    if (*mode == kSearchHomeBuild)
+      return kSearchHomeBuild;
   }
   return kSearchHomeWeb;
 }
@@ -1116,25 +1178,20 @@ void WatchSignInTabs() {
   }
 }
 
-// True when ~/.grok/auth.json looks like a usable OAuth/API session.
+// True when any Grok auth file looks like a usable OAuth/API session.
 bool GrokAuthFileLooksValid() {
-  base::FilePath home;
-  if (!base::PathService::Get(base::DIR_HOME, &home) || home.empty()) {
-    if (const char* h = getenv("HOME"); h && *h)
-      home = base::FilePath::FromUTF8Unsafe(h);
+  for (const base::FilePath& auth : GrokAuthFiles()) {
+    std::string contents;
+    if (!base::ReadFileToString(auth, &contents) || contents.size() < 20)
+      continue;
+    if (contents.find("access_token") != std::string::npos ||
+        contents.find("refresh_token") != std::string::npos ||
+        contents.find("api_key") != std::string::npos ||
+        contents.find("XAI_API_KEY") != std::string::npos) {
+      return true;
+    }
   }
-  if (home.empty())
-    return false;
-  base::FilePath auth = home.AppendASCII(".grok").AppendASCII("auth.json");
-  std::string contents;
-  if (!base::ReadFileToString(auth, &contents) || contents.size() < 20)
-    return false;
-  // OAuth stores access/refresh tokens; API-key flows may still write a
-  // credentials blob. Either is enough to attempt a request.
-  return contents.find("access_token") != std::string::npos ||
-         contents.find("refresh_token") != std::string::npos ||
-         contents.find("api_key") != std::string::npos ||
-         contents.find("XAI_API_KEY") != std::string::npos;
+  return false;
 }
 
 base::DictValue GrokLoginStatusDict() {
@@ -1328,44 +1385,53 @@ void RunGrokLoginOAuthWorker() {
       LoginState().message.clear();
     }
   }
-  // A saved token is success even if the CLI's exit code is odd because
-  // Chrome also opened the link. Don't send the user back to sign-in.
-  if (welcome_flow || saved)
+  // Only return to the onboarding wizard when sign-in was launched from
+  // /welcome (not from Settings or the Chat sidebar).
+  if (welcome_flow)
     ReturnToOnboardingStep("account");
 }
 
-// Remove the signed-in OAuth account from ~/.grok/auth.json. Leaves any
-// unrelated keys in that file alone.
+// Remove signed-in OAuth/API accounts from all Grok auth.json locations
+// (GROK_HOME, ~/.grok-apikey, ~/.grok). Leaves unrelated keys untouched.
 base::DictValue SignOutGrokOAuth() {
-  base::FilePath home;
-  if (!base::PathService::Get(base::DIR_HOME, &home) || home.empty()) {
-    if (const char* h = getenv("HOME"); h && *h)
-      home = base::FilePath::FromUTF8Unsafe(h);
-  }
+  const std::vector<base::FilePath> files = GrokAuthFiles();
   base::DictValue result;
-  if (home.empty()) {
+  if (files.empty()) {
     result.Set("ok", false);
     result.Set("error", "Could not find your home folder.");
     return result;
   }
-  base::FilePath path = home.AppendASCII(".grok").AppendASCII("auth.json");
-  std::string contents;
-  base::DictValue kept;
-  if (base::ReadFileToString(path, &contents)) {
-    if (auto root = base::JSONReader::ReadDict(contents, base::JSON_PARSE_RFC)) {
-      for (auto [name, value] : *root) {
-        if (!value.is_dict() || !value.GetDict().FindString("refresh_token"))
+  bool any_written = false;
+  for (const base::FilePath& path : files) {
+    if (!base::PathExists(path))
+      continue;
+    std::string contents;
+    base::DictValue kept;
+    if (base::ReadFileToString(path, &contents)) {
+      if (auto root = base::JSONReader::ReadDict(contents, base::JSON_PARSE_RFC)) {
+        for (auto [name, value] : *root) {
+          if (value.is_dict()) {
+            const base::DictValue& d = value.GetDict();
+            if (d.FindString("refresh_token") || d.FindString("access_token") ||
+                d.FindString("api_key")) {
+              continue;
+            }
+          }
+          if (value.is_string() &&
+              (name == "api_key" || name == "access_token" ||
+               name == "refresh_token")) {
+            continue;
+          }
           kept.Set(name, value.Clone());
+        }
       }
     }
+    std::string json = "{}";
+    base::JSONWriter::Write(kept, &json);
+    if (base::WriteFile(path, json))
+      any_written = true;
   }
-  std::string json = "{}";
-  base::JSONWriter::Write(kept, &json);
-  if (!base::WriteFile(path, json)) {
-    result.Set("ok", false);
-    result.Set("error", "Could not sign out.");
-    return result;
-  }
+  (void)any_written;
   {
     base::AutoLock lock(LoginState().lock);
     LoginState().running = false;
@@ -1399,8 +1465,10 @@ base::DictValue StartGrokLoginOAuth(bool open_tab) {
     }
   }
   if (!already) {
-    content::GetUIThreadTaskRunner({})->PostTask(
-        FROM_HERE, base::BindOnce(&WatchSignInTabs));
+    if (!open_tab) {
+      content::GetUIThreadTaskRunner({})->PostTask(
+          FROM_HERE, base::BindOnce(&WatchSignInTabs));
+    }
     base::ThreadPool::PostTask(
         FROM_HERE,
         {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
@@ -1464,17 +1532,37 @@ base::DictValue GetGrokInstallStatus() {
   return d;
 }
 
+struct GrokModelCacheState {
+  base::Lock lock;
+  base::ListValue models;
+  base::TimeTicks cached_at;
+  bool was_fallback = false;
+};
+
+GrokModelCacheState& GrokModelCache() {
+  static base::NoDestructor<GrokModelCacheState> s;
+  return *s;
+}
+
+void InvalidateGrokModelCache() {
+  auto& s = GrokModelCache();
+  base::AutoLock l(s.lock);
+  s.models.clear();
+  s.cached_at = base::TimeTicks();
+  s.was_fallback = false;
+}
+
 base::ListValue ListGrokModels() {
-  // "grok models" is a ~1s synchronous subprocess and /api/status calls this
-  // on every side-panel / search-page open (measured: status 0.99s vs <1ms for
-  // every other endpoint). The list only changes when the user reconfigures
-  // grok, so cache it for a few minutes. Handlers run on one gateway thread,
-  // so plain statics are fine.
-  static base::NoDestructor<base::ListValue> cached;
-  static base::TimeTicks cached_at;
-  if (!cached->empty() &&
-      base::TimeTicks::Now() - cached_at < base::Minutes(5)) {
-    return cached->Clone();
+  // "grok models" is a ~1s synchronous subprocess; cache successes for 5m and
+  // fallback failures for 30s so a missing grok binary doesn't stall every API
+  // call.
+  {
+    auto& s = GrokModelCache();
+    base::AutoLock l(s.lock);
+    const base::TimeDelta ttl =
+        s.was_fallback ? base::Seconds(30) : base::Minutes(5);
+    if (!s.models.empty() && base::TimeTicks::Now() - s.cached_at < ttl)
+      return s.models.Clone();
   }
   base::CommandLine cmd(base::CommandLine::NO_PROGRAM);
   cmd.SetProgram(ResolveGrokBinary());
@@ -1483,8 +1571,15 @@ base::ListValue ListGrokModels() {
   cmd = MaybeWrapForWindowsShell(cmd);
 #endif
   std::string output;
-  if (!base::GetAppOutput(cmd, &output) || output.empty())
-    return DefaultModelList();
+  if (!base::GetAppOutput(cmd, &output) || output.empty()) {
+    base::ListValue fallback = DefaultModelList();
+    auto& s = GrokModelCache();
+    base::AutoLock l(s.lock);
+    s.models = fallback.Clone();
+    s.cached_at = base::TimeTicks::Now();
+    s.was_fallback = true;
+    return fallback;
+  }
 
   base::ListValue models;
   for (const auto& line :
@@ -1524,10 +1619,22 @@ base::ListValue ListGrokModels() {
     m.Set("label", ModelDisplayName(id));
     models.Append(std::move(m));
   }
-  if (models.empty())
-    return DefaultModelList();
-  *cached = models.Clone();
-  cached_at = base::TimeTicks::Now();
+  if (models.empty()) {
+    base::ListValue fallback = DefaultModelList();
+    auto& s = GrokModelCache();
+    base::AutoLock l(s.lock);
+    s.models = fallback.Clone();
+    s.cached_at = base::TimeTicks::Now();
+    s.was_fallback = true;
+    return fallback;
+  }
+  {
+    auto& s = GrokModelCache();
+    base::AutoLock l(s.lock);
+    s.models = models.Clone();
+    s.cached_at = base::TimeTicks::Now();
+    s.was_fallback = false;
+  }
   return models;
 }
 
@@ -3343,13 +3450,15 @@ void PumpCliProviderStream(
                : (" failed (exit " + base::NumberToString(exit_code) + ")")),
       exit_code, exit_code == 0 ? std::string() : stderr_tail);
 
-  if (exit_code != 0 && final_text.empty()) {
+  if (exit_code != 0) {
     std::string err_msg = !parse_state.last_error.empty()
                               ? parse_state.last_error
                               : (provider->name + " failed (exit " +
                                  base::NumberToString(exit_code) + ")");
     if (parse_state.last_error.empty() && !stderr_tail.empty())
       err_msg += ": " + stderr_tail;
+    if (!conv_id.empty() && !final_text.empty())
+      SaveChatAssistantReply(conv_id, final_text, std::string());
     if (!app_id.empty()) {
       OnAppBuildStreamFinished(app_id, conv_id, exit_code,
                                parse_state.session_id, final_text, err_msg);
@@ -3540,6 +3649,26 @@ void CaptureScreenshot(
 // under the lock and Terminate() outside it (Terminate does not touch ActiveRuns,
 // avoiding any lock nesting); the running read loops UnregisterActiveRun
 // themselves on EOF, so we leave the entries in place rather than racing them.
+bool StopConversationRun(const std::string& conv_id) {
+  if (conv_id.empty())
+    return false;
+  base::ProcessId pid = base::kNullProcessId;
+  {
+    base::AutoLock l(ActiveRunsLock());
+    auto it = ActiveRuns().find(conv_id);
+    if (it == ActiveRuns().end())
+      return false;
+    pid = it->second;
+    ActiveRuns().erase(it);
+  }
+  if (pid != base::kNullProcessId) {
+    base::Process p = base::Process::Open(pid);
+    if (p.IsValid())
+      p.Terminate(/*exit_code=*/0, /*wait=*/false);
+  }
+  return true;
+}
+
 void StopAllActiveRuns() {
   std::vector<base::ProcessId> pids;
   {
@@ -3811,30 +3940,6 @@ base::CommandLine BuildPageSummarizeCommand(const std::string& url,
 // process, no leader socket, no Build harness session.
 constexpr char kGrokChatProxy[] =
     "https://cli-chat-proxy.grok.com/v1/chat/completions";
-
-std::vector<base::FilePath> GrokAuthFiles() {
-  std::vector<base::FilePath> files;
-  auto add = [&](base::FilePath path) {
-    if (path.empty())
-      return;
-    if (std::find(files.begin(), files.end(), path) == files.end())
-      files.push_back(path);
-  };
-  // The CLI honors GROK_HOME. This machine also keeps a session in
-  // ~/.grok-apikey. Reading only ~/.grok made a finished login look signed out.
-  if (const char* grok_home = getenv("GROK_HOME"); grok_home && *grok_home)
-    add(base::FilePath::FromUTF8Unsafe(grok_home).AppendASCII("auth.json"));
-  base::FilePath home;
-  if (!base::PathService::Get(base::DIR_HOME, &home) || home.empty()) {
-    if (const char* h = getenv("HOME"); h && *h)
-      home = base::FilePath::FromUTF8Unsafe(h);
-  }
-  if (!home.empty()) {
-    add(home.AppendASCII(".grok-apikey").AppendASCII("auth.json"));
-    add(home.AppendASCII(".grok").AppendASCII("auth.json"));
-  }
-  return files;
-}
 
 std::string ReadFirstAuthFile() {
   for (const base::FilePath& path : GrokAuthFiles()) {
@@ -4937,6 +5042,129 @@ void TitleConversationFromFirstMessage(base::DictValue* conv,
                                  fallback);  // async topic upgrade
 }
 
+base::DictValue RunCliProviderBlockingWithCancel(
+    const std::string& resolved_model,
+    const std::string& prompt,
+    const std::string& session_id,
+    const base::FilePath& cwd,
+    const std::string& conv_id,
+    const std::string& agent_id) {
+  const std::string cli_id = cli_providers::CliIdFromModel(resolved_model);
+  const std::string sub_model =
+      cli_providers::CliSubModelFromModel(resolved_model);
+  std::optional<cli_providers::CliProvider> provider =
+      cli_providers::FindProvider(cli_id);
+  if (!provider || !provider->installed) {
+    base::DictValue err;
+    err.Set("error", "Local AI CLI provider \"" + cli_id + "\" is not installed.");
+    return err;
+  }
+  int gw_port = 0;
+  std::string gw_token;
+  if (auto* gw = AgentGateway::GetInstance()) {
+    gw_port = gw->port();
+    gw_token = gw->token();
+  }
+  const base::FilePath ui_dir = UiDir();
+  const base::FilePath mcp_script = cli_providers::FindMcpScriptPath(ui_dir);
+  if (!mcp_script.empty())
+    cli_providers::EnsureProviderMcpConfigured(*provider, mcp_script);
+  const base::FilePath mcp_config = cli_providers::WriteEphemeralMcpConfig(
+      ui_dir, gw_port, gw_token, agent_id, resolved_model);
+
+  std::string provider_sid;
+  const std::string prefix = provider->id + ":";
+  if (base::StartsWith(session_id, prefix))
+    provider_sid = session_id.substr(prefix.size());
+
+  base::CommandLine cmd(base::CommandLine::NO_PROGRAM);
+  std::map<std::string, std::string> child_env;
+  std::string build_err;
+  if (!cli_providers::BuildProviderCommand(
+          *provider, prompt, sub_model, provider_sid, cwd, mcp_script,
+          mcp_config, gw_port, gw_token, agent_id, &cmd, &child_env,
+          &build_err)) {
+    if (!mcp_config.empty())
+      base::DeleteFile(mcp_config);
+    base::DictValue err;
+    err.Set("error", build_err.empty() ? "failed to build CLI command" : build_err);
+    return err;
+  }
+#if BUILDFLAG(IS_WIN)
+  cmd = MaybeWrapForWindowsShell(cmd);
+#endif
+  std::optional<GrokStdoutProcess> io = LaunchGrokStdoutProcess(cmd, child_env);
+  if (!io.has_value()) {
+    if (!mcp_config.empty())
+      base::DeleteFile(mcp_config);
+    base::DictValue err;
+    err.Set("error", "failed to launch " + provider->name);
+    return err;
+  }
+  RegisterActiveRun(conv_id, io->process.Pid());
+
+  std::string raw_out;
+  char read_buf[4096];
+  bool cancelled = false;
+  while (true) {
+    if (!IsActiveRun(conv_id)) {
+      cancelled = true;
+      io->process.Terminate(0, false);
+      break;
+    }
+#if BUILDFLAG(IS_WIN)
+    DWORD win_read = 0;
+    if (!::ReadFile(io->read_handle.Get(), read_buf, sizeof(read_buf), &win_read,
+                    nullptr) ||
+        win_read == 0) {
+      break;
+    }
+    raw_out.append(read_buf, win_read);
+#else
+    int n = HANDLE_EINTR(
+        read(io->read_file.GetPlatformFile(), read_buf, sizeof(read_buf)));
+    if (n <= 0)
+      break;
+    raw_out.append(read_buf, n);
+#endif
+  }
+  int exit_code = -1;
+  io->process.WaitForExit(&exit_code);
+  UnregisterActiveRun(conv_id);
+  if (!mcp_config.empty())
+    base::DeleteFile(mcp_config);
+
+  if (cancelled) {
+    base::DictValue err;
+    err.Set("error", "cancelled");
+    err.Set("cancelled", true);
+    return err;
+  }
+
+  cli_providers::StreamParseState parse_state;
+  for (const std::string& line :
+       base::SplitString(raw_out, "\n", base::KEEP_WHITESPACE,
+                         base::SPLIT_WANT_NONEMPTY)) {
+    std::vector<cli_providers::StreamEvent> evs;
+    cli_providers::ParseStreamLine(provider->format, line, &parse_state, &evs);
+  }
+  std::string final_text = parse_state.full_text;
+  base::TrimWhitespaceASCII(final_text, base::TRIM_ALL, &final_text);
+  if (exit_code != 0) {
+    base::DictValue err;
+    err.Set("error", !parse_state.last_error.empty()
+                         ? parse_state.last_error
+                         : (provider->name + " failed (exit " +
+                            base::NumberToString(exit_code) + ")"));
+    return err;
+  }
+  base::DictValue ok;
+  ok.Set("text", final_text);
+  if (!parse_state.session_id.empty())
+    ok.Set("sessionId", provider->id + ":" + parse_state.session_id);
+  return ok;
+}
+
 // Headless dispatch for the scheduler. Mirrors the non-streaming RunAsync path
 // of POST /api/conversations/{id}/message (busy guard -> append user msg ->
 // register run -> blocking RunGrokChat -> persist reply), but with no live HTTP
@@ -5052,17 +5280,26 @@ void DispatchScheduledRun(
                 // can terminate scheduled runs mid-flight.
                 std::string resolved_model =
                     ResolveModel(model.empty() ? nullptr : &model);
-                std::map<std::string, std::string> child_env;
-                child_env["XPLORER_AGENT_ID"] = "schedule:" + job_id;
-                child_env["XPLORER_TASK_ID"] = job_id;
-                base::CommandLine cmd = BuildGrokChatCommand(
-                    message, session_id, resolved_model, false,
-                    ScheduledBrowserRules(job_id, job_label));
+                base::DictValue result;
+                if (cli_providers::IsCliModel(resolved_model)) {
+                  const std::string full_prompt =
+                      ScheduledBrowserRules(job_id, job_label) + "\n\n" +
+                      message;
+                  result = RunCliProviderBlockingWithCancel(
+                      resolved_model, full_prompt, session_id, base::FilePath(),
+                      conv_id, "schedule:" + job_id);
+                } else {
+                  std::map<std::string, std::string> child_env;
+                  child_env["XPLORER_AGENT_ID"] = "schedule:" + job_id;
+                  child_env["XPLORER_TASK_ID"] = job_id;
+                  base::CommandLine cmd = BuildGrokChatCommand(
+                      message, session_id, resolved_model, false,
+                      ScheduledBrowserRules(job_id, job_label));
 #if BUILDFLAG(IS_WIN)
-                cmd = MaybeWrapForWindowsShell(cmd);
+                  cmd = MaybeWrapForWindowsShell(cmd);
 #endif
-                base::DictValue result =
-                    RunGrokCommandWithCancel(cmd, conv_id, child_env);
+                  result = RunGrokCommandWithCancel(cmd, conv_id, child_env);
+                }
 
                 if (const std::string* err = result.FindString("error")) {
                   if (result.FindBool("cancelled").value_or(false)) {
@@ -5183,17 +5420,27 @@ void DispatchScheduledAppBuild(
 
                 std::string resolved_model =
                     ResolveAppBuildModel(model.empty() ? nullptr : &model);
-                std::map<std::string, std::string> child_env;
-                child_env["XPLORER_AGENT_ID"] = "schedule:" + job_id;
-                child_env["XPLORER_TASK_ID"] = job_id;
-                base::CommandLine cmd = BuildGrokAgentCommand(
-                    message, session_id, resolved_model, /*streaming=*/false,
-                    base::FilePath::FromUTF8Unsafe(cwd), kAppBuildRules);
+                base::DictValue result;
+                if (cli_providers::IsCliModel(resolved_model)) {
+                  const std::string full_prompt =
+                      std::string(kAppBuildRules) + "\n\n" + message;
+                  result = RunCliProviderBlockingWithCancel(
+                      resolved_model, full_prompt, session_id,
+                      base::FilePath::FromUTF8Unsafe(cwd), conv_id,
+                      "schedule:" + job_id);
+                } else {
+                  std::map<std::string, std::string> child_env;
+                  child_env["XPLORER_AGENT_ID"] = "schedule:" + job_id;
+                  child_env["XPLORER_TASK_ID"] = job_id;
+                  base::CommandLine cmd = BuildGrokAgentCommand(
+                      message, /*session_id=*/std::string(), resolved_model,
+                      /*streaming=*/false, base::FilePath::FromUTF8Unsafe(cwd),
+                      kAppBuildRules);
 #if BUILDFLAG(IS_WIN)
-                cmd = MaybeWrapForWindowsShell(cmd);
+                  cmd = MaybeWrapForWindowsShell(cmd);
 #endif
-                base::DictValue result =
-                    RunGrokCommandWithCancel(cmd, conv_id, child_env);
+                  result = RunGrokCommandWithCancel(cmd, conv_id, child_env);
+                }
 
                 if (const std::string* err = result.FindString("error")) {
                   if (result.FindBool("cancelled").value_or(false)) {
@@ -5389,26 +5636,54 @@ bool GrokNative::TryHandleRequest(
                    base::UnescapeRule::SPACES |
                    base::UnescapeRule::PATH_SEPARATORS |
                    base::UnescapeRule::URL_SPECIAL_CHARS_EXCEPT_PATH_SEPARATORS);
-    std::string dest = "https://grok.com/";
-    if (!query.empty()) {
-      // grok.com natively consumes ?q= — it prefills AND auto-submits when the
-      // user is signed in (verified Jul 8 2026 on a logged-in profile: loading
-      // /?q=<query> immediately lands on a /c/<conversation-id> URL). This
-      // replaces the pending-prompt handoff (#xplorer_grok=<id> + the
-      // grok_fab.cc injector that polled 2.5s×24 hunting the composer through
-      // CSS selectors): instant, and immune to grok.com DOM changes. The
-      // injector machinery stays compiled but inert (no pending ids are ever
-      // minted now) as a one-release fallback; remove it in the release after
-      // this ships clean.
-      dest = "https://grok.com/?q=" +
-             base::EscapeQueryParamValue(query, /*use_plus=*/true);
+    if (query.empty()) {
+      net::HttpServerResponseInfo resp(net::HTTP_FOUND);
+      resp.SetBody("", "text/plain");
+      resp.AddHeader("Location", "https://grok.com/");
+      resp.AddHeader("Cache-Control", "no-store");
+      resp.AddHeader("Connection", "close");
+      server->SendResponse(connection_id, resp, TRAFFIC_ANNOTATION_FOR_TESTS);
+      return true;
     }
-    net::HttpServerResponseInfo resp(net::HTTP_FOUND);
-    resp.SetBody("", "text/plain");
-    resp.AddHeader("Location", dest);
-    resp.AddHeader("Cache-Control", "no-store");
-    resp.AddHeader("Connection", "close");
-    server->SendResponse(connection_id, resp, TRAFFIC_ANNOTATION_FOR_TESTS);
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](net::HttpServer* srv,
+               scoped_refptr<base::SingleThreadTaskRunner> io, int cid,
+               std::string q) {
+              BrowserApi::ResolveDefaultSearchUrl(
+                  q,
+                  base::BindOnce(
+                      [](net::HttpServer* srv,
+                         scoped_refptr<base::SingleThreadTaskRunner> io,
+                         int cid, std::string fallback_q,
+                         base::DictValue res) {
+                        const std::string* url = res.FindString("url");
+                        std::string dest =
+                            (url && !url->empty())
+                                ? *url
+                                : ("https://grok.com/?q=" +
+                                   base::EscapeQueryParamValue(fallback_q,
+                                                               true));
+                        io->PostTask(
+                            FROM_HERE,
+                            base::BindOnce(
+                                [](net::HttpServer* s, int id,
+                                   std::string loc) {
+                                  net::HttpServerResponseInfo resp(
+                                      net::HTTP_FOUND);
+                                  resp.SetBody("", "text/plain");
+                                  resp.AddHeader("Location", loc);
+                                  resp.AddHeader("Cache-Control", "no-store");
+                                  resp.AddHeader("Connection", "close");
+                                  s->SendResponse(id, resp,
+                                                  TRAFFIC_ANNOTATION_FOR_TESTS);
+                                },
+                                srv, cid, std::move(dest)));
+                      },
+                      srv, io, cid, q));
+            },
+            server, io_task_runner, connection_id, query));
     return true;
   }
 
@@ -5434,7 +5709,8 @@ bool GrokNative::TryHandleRequest(
   }
 
   if (info.method == "GET" &&
-      (path == "/apps" || path == "/apps/" || path == "/apps/new")) {
+      (path == "/apps" || path == "/apps/" || path == "/apps/new" ||
+       path == "/apps/new/")) {
     return ServeUiFile(server, connection_id, "apps.html");
   }
 
@@ -5517,40 +5793,9 @@ bool GrokNative::TryHandleRequest(
     return true;
   }
 
-  // Grok Build install check — the companion UI shows an install splash before
-  // creating/building apps if grok isn't runnable.
+  // Grok Build install check — run off the gateway IO thread so slow binary
+  // probes never stall other HTTP requests.
   if (info.method == "GET" && path == "/api/grok/status") {
-    SendJson(server, connection_id, net::HTTP_OK, GetGrokInstallStatus());
-    return true;
-  }
-
-  // In-browser OAuth login (mirrors AskHere / Xnative "Continue with OAuth"):
-  // POST starts `grok login --oauth` and opens the auth.x.ai URL in an Xplor
-  // tab; GET polls progress until the CLI finishes the loopback callback.
-  // Claude through Anthropic's ant CLI (Console sign-in, API-rate billing).
-  if (info.method == "GET" && path == "/api/claude/status") {
-    SendJson(server, connection_id, net::HTTP_OK, ClaudeStatusDict());
-    return true;
-  }
-  if (info.method == "POST" && path == "/api/claude/login") {
-    SendJson(server, connection_id, net::HTTP_OK, StartClaudeLogin());
-    return true;
-  }
-  if (info.method == "POST" && path == "/api/claude/code") {
-    auto body = base::JSONReader::ReadDict(info.data, base::JSON_PARSE_RFC);
-    const std::string* code = body ? body->FindString("code") : nullptr;
-    SendJson(server, connection_id, net::HTTP_OK,
-             SubmitClaudeCode(code ? *code : std::string()));
-    return true;
-  }
-  if (info.method == "POST" && path == "/api/claude/logout") {
-    SendJson(server, connection_id, net::HTTP_OK, SignOutClaude());
-    return true;
-  }
-
-  // Pluggable local AI CLI providers (Claude Code, Google Antigravity, Grok
-  // Build CLI, OpenAI Codex, Gemini CLI, Ollama, and custom user CLIs).
-  if (info.method == "GET" && path == "/api/cli-providers") {
     base::ThreadPool::CreateSequencedTaskRunner(
         {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
@@ -5559,10 +5804,87 @@ bool GrokNative::TryHandleRequest(
                        [](net::HttpServer* srv,
                           scoped_refptr<base::SingleThreadTaskRunner> io,
                           int cid) {
+                         ReplyJsonOnIO(srv, io, cid, GetGrokInstallStatus());
+                       },
+                       server, io_task_runner, connection_id));
+    return true;
+  }
+
+  // Claude through Anthropic's ant CLI — run blocking login/code/logout off
+  // the gateway IO thread so they never freeze the gateway.
+  if (info.method == "GET" && path == "/api/claude/status") {
+    SendJson(server, connection_id, net::HTTP_OK, ClaudeStatusDict());
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/claude/login") {
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](net::HttpServer* srv,
+                          scoped_refptr<base::SingleThreadTaskRunner> io,
+                          int cid) {
+                         ReplyJsonOnIO(srv, io, cid, StartClaudeLogin());
+                       },
+                       server, io_task_runner, connection_id));
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/claude/code") {
+    auto body = base::JSONReader::ReadDict(info.data, base::JSON_PARSE_RFC);
+    const std::string* code = body ? body->FindString("code") : nullptr;
+    std::string code_str = code ? *code : std::string();
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](net::HttpServer* srv,
+                          scoped_refptr<base::SingleThreadTaskRunner> io,
+                          int cid, std::string c) {
+                         ReplyJsonOnIO(srv, io, cid, SubmitClaudeCode(c));
+                       },
+                       server, io_task_runner, connection_id,
+                       std::move(code_str)));
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/claude/logout") {
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](net::HttpServer* srv,
+                          scoped_refptr<base::SingleThreadTaskRunner> io,
+                          int cid) {
+                         ReplyJsonOnIO(srv, io, cid, SignOutClaude());
+                       },
+                       server, io_task_runner, connection_id));
+    return true;
+  }
+
+  // Pluggable local AI CLI providers (Claude Code, Google Antigravity, Grok
+  // Build CLI, OpenAI Codex, Gemini CLI, Ollama, and custom user CLIs).
+  if (info.method == "GET" && path == "/api/cli-providers") {
+    const auto qparams = QueryParams(info.path);
+    const bool refresh =
+        qparams.count("refresh") && qparams.at("refresh") == "1";
+    base::ThreadPool::CreateSequencedTaskRunner(
+        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN})
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](net::HttpServer* srv,
+                          scoped_refptr<base::SingleThreadTaskRunner> io,
+                          int cid, bool force_refresh) {
+                         if (force_refresh) {
+                           cli_providers::InvalidateAllModelCaches();
+                           InvalidateGrokModelCache();
+                         }
                          ReplyJsonOnIO(srv, io, cid,
                                        cli_providers::ListProvidersDict());
                        },
-                       server, io_task_runner, connection_id));
+                       server, io_task_runner, connection_id, refresh));
     return true;
   }
   if (info.method == "POST" && path == "/api/cli-providers") {
@@ -5903,6 +6225,262 @@ bool GrokNative::TryHandleRequest(
                   srv, io, cid));
             },
             server, io_task_runner, connection_id));
+    return true;
+  }
+
+  // Unified search engine API backed by Chromium's TemplateURLService so
+  // Omnibox, chrome://settings/searchEngines, Xplor /settings, and /search
+  // New Tab all stay 100% in sync.
+  if (info.method == "GET" && path == "/api/search-engines") {
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](net::HttpServer* srv,
+               scoped_refptr<base::SingleThreadTaskRunner> io, int cid) {
+              BrowserApi::ListSearchEngines(base::BindOnce(
+                  [](net::HttpServer* srv,
+                     scoped_refptr<base::SingleThreadTaskRunner> io, int cid,
+                     base::DictValue result) {
+                    ReplyJsonOnIO(srv, io, cid, std::move(result));
+                  },
+                  srv, io, cid));
+            },
+            server, io_task_runner, connection_id));
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/search-engines/default") {
+    auto body = base::JSONReader::ReadDict(info.data, base::JSON_PARSE_RFC);
+    const std::string* id = body ? body->FindString("id") : nullptr;
+    const std::string* kw = body ? body->FindString("keyword") : nullptr;
+    std::string target = id && !id->empty() ? *id : (kw ? *kw : std::string());
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](net::HttpServer* srv,
+               scoped_refptr<base::SingleThreadTaskRunner> io, int cid,
+               std::string target) {
+              BrowserApi::SetDefaultSearchEngine(
+                  target,
+                  base::BindOnce(
+                      [](net::HttpServer* srv,
+                         scoped_refptr<base::SingleThreadTaskRunner> io,
+                         int cid, base::DictValue result) {
+                        ReplyJsonOnIO(srv, io, cid, std::move(result));
+                      },
+                      srv, io, cid));
+            },
+            server, io_task_runner, connection_id, std::move(target)));
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/search-engines/custom") {
+    auto body = base::JSONReader::ReadDict(info.data, base::JSON_PARSE_RFC);
+    std::string name =
+        body && body->FindString("name") ? *body->FindString("name") : "";
+    std::string kw =
+        body && body->FindString("keyword") ? *body->FindString("keyword") : "";
+    std::string url =
+        body && body->FindString("url") ? *body->FindString("url") : "";
+    bool make_def =
+        body ? body->FindBool("make_default").value_or(true) : true;
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](net::HttpServer* srv,
+               scoped_refptr<base::SingleThreadTaskRunner> io, int cid,
+               std::string n, std::string k, std::string u, bool md) {
+              BrowserApi::AddCustomSearchEngine(
+                  n, k, u, md,
+                  base::BindOnce(
+                      [](net::HttpServer* srv,
+                         scoped_refptr<base::SingleThreadTaskRunner> io,
+                         int cid, base::DictValue result) {
+                        ReplyJsonOnIO(srv, io, cid, std::move(result));
+                      },
+                      srv, io, cid));
+            },
+            server, io_task_runner, connection_id, std::move(name),
+            std::move(kw), std::move(url), make_def));
+    return true;
+  }
+  if (info.method == "DELETE" && path == "/api/search-engines/custom") {
+    const auto qparams = QueryParams(info.path);
+    std::string kw = qparams.count("keyword") ? qparams.at("keyword") : "";
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](net::HttpServer* srv,
+               scoped_refptr<base::SingleThreadTaskRunner> io, int cid,
+               std::string k) {
+              BrowserApi::DeleteCustomSearchEngine(
+                  k,
+                  base::BindOnce(
+                      [](net::HttpServer* srv,
+                         scoped_refptr<base::SingleThreadTaskRunner> io,
+                         int cid, base::DictValue result) {
+                        ReplyJsonOnIO(srv, io, cid, std::move(result));
+                      },
+                      srv, io, cid));
+            },
+            server, io_task_runner, connection_id, std::move(kw)));
+    return true;
+  }
+  if (info.method == "GET" && path == "/api/search/resolve") {
+    const auto qparams = QueryParams(info.path);
+    std::string q = qparams.count("q") ? qparams.at("q") : "";
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](net::HttpServer* srv,
+               scoped_refptr<base::SingleThreadTaskRunner> io, int cid,
+               std::string query) {
+              BrowserApi::ResolveDefaultSearchUrl(
+                  query,
+                  base::BindOnce(
+                      [](net::HttpServer* srv,
+                         scoped_refptr<base::SingleThreadTaskRunner> io,
+                         int cid, base::DictValue result) {
+                        ReplyJsonOnIO(srv, io, cid, std::move(result));
+                      },
+                      srv, io, cid));
+            },
+            server, io_task_runner, connection_id, std::move(q)));
+    return true;
+  }
+
+  // --- Arc-style Multi-Spaces API ------------------------------------------
+  auto build_spaces_payload = []() -> base::DictValue {
+    base::DictValue out;
+    base::ListValue list;
+    const std::string active = grok_companion::GetActiveSpaceId();
+    for (const auto& s : grok_companion::GetSpaces()) {
+      base::DictValue d;
+      d.Set("id", s.id);
+      d.Set("name", s.name);
+      d.Set("color", s.color);
+      d.Set("active", s.id == active);
+      list.Append(std::move(d));
+    }
+    out.Set("spaces", std::move(list));
+    out.Set("active_space_id", active);
+    return out;
+  };
+  if (info.method == "GET" && path == "/api/spaces") {
+    SendJson(server, connection_id, net::HTTP_OK, build_spaces_payload());
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/spaces") {
+    auto body = base::JSONReader::ReadDict(info.data, base::JSON_PARSE_RFC);
+    const std::string* id = body ? body->FindString("id") : nullptr;
+    const std::string* name = body ? body->FindString("name") : nullptr;
+    const std::string* color = body ? body->FindString("color") : nullptr;
+    if (!name || name->empty()) {
+      base::DictValue err;
+      err.Set("error", "name required");
+      SendJson(server, connection_id, net::HTTP_BAD_REQUEST, std::move(err));
+      return true;
+    }
+    const std::string saved_id = grok_companion::UpsertSpace(
+        id ? *id : std::string(), *name, color ? *color : std::string());
+    if (saved_id.empty()) {
+      base::DictValue err;
+      err.Set("error", "maximum spaces limit reached (12)");
+      SendJson(server, connection_id, net::HTTP_BAD_REQUEST, std::move(err));
+      return true;
+    }
+    if (body && body->FindBool("activate").value_or(false)) {
+      grok_companion::SetActiveSpace(saved_id);
+    }
+    base::DictValue out = build_spaces_payload();
+    out.Set("ok", true);
+    out.Set("id", saved_id);
+    SendJson(server, connection_id, net::HTTP_OK, std::move(out));
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/spaces/active") {
+    auto body = base::JSONReader::ReadDict(info.data, base::JSON_PARSE_RFC);
+    const std::string* id = body ? body->FindString("id") : nullptr;
+    if (!id || id->empty() || !grok_companion::SetActiveSpace(*id)) {
+      base::DictValue err;
+      err.Set("error", "space not found");
+      SendJson(server, connection_id, net::HTTP_NOT_FOUND, std::move(err));
+      return true;
+    }
+    base::DictValue out = build_spaces_payload();
+    out.Set("ok", true);
+    SendJson(server, connection_id, net::HTTP_OK, std::move(out));
+    return true;
+  }
+  if (info.method == "DELETE" && path == "/api/spaces") {
+    const auto qparams = QueryParams(info.path);
+    std::string id = qparams.count("id") ? qparams.at("id") : "";
+    if (id.empty() || !grok_companion::DeleteSpace(id)) {
+      base::DictValue err;
+      err.Set("error", "cannot delete space (not found or last remaining)");
+      SendJson(server, connection_id, net::HTTP_BAD_REQUEST, std::move(err));
+      return true;
+    }
+    base::DictValue out = build_spaces_payload();
+    out.Set("ok", true);
+    SendJson(server, connection_id, net::HTTP_OK, std::move(out));
+    return true;
+  }
+
+  // --- Arc-style Auto-Archive & Archived Tabs API --------------------------
+  if (info.method == "GET" && path == "/api/archive") {
+    base::DictValue out;
+    out.Set("auto_archive_hours", grok_companion::GetAutoArchiveHours());
+    out.Set("items", grok_companion::GetArchivedTabs());
+    SendJson(server, connection_id, net::HTTP_OK, std::move(out));
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/archive/settings") {
+    auto body = base::JSONReader::ReadDict(info.data, base::JSON_PARSE_RFC);
+    std::optional<int> hours =
+        body ? body->FindInt("auto_archive_hours") : std::nullopt;
+    if (!hours) {
+      base::DictValue err;
+      err.Set("error", "auto_archive_hours required");
+      SendJson(server, connection_id, net::HTTP_BAD_REQUEST, std::move(err));
+      return true;
+    }
+    grok_companion::SetAutoArchiveHours(*hours);
+    base::DictValue out;
+    out.Set("ok", true);
+    out.Set("auto_archive_hours", grok_companion::GetAutoArchiveHours());
+    SendJson(server, connection_id, net::HTTP_OK, std::move(out));
+    return true;
+  }
+  if (info.method == "POST" && path == "/api/archive/restore") {
+    auto body = base::JSONReader::ReadDict(info.data, base::JSON_PARSE_RFC);
+    const std::string* id = body ? body->FindString("id") : nullptr;
+    std::string url;
+    if (!id || id->empty() || !grok_companion::RemoveArchivedTab(*id, &url)) {
+      base::DictValue err;
+      err.Set("error", "archived tab not found");
+      SendJson(server, connection_id, net::HTTP_NOT_FOUND, std::move(err));
+      return true;
+    }
+    if (!url.empty())
+      OpenUrlInXplorTab(url);
+    base::DictValue out;
+    out.Set("ok", true);
+    out.Set("url", url);
+    out.Set("items", grok_companion::GetArchivedTabs());
+    SendJson(server, connection_id, net::HTTP_OK, std::move(out));
+    return true;
+  }
+  if (info.method == "DELETE" && path == "/api/archive") {
+    const auto qparams = QueryParams(info.path);
+    std::string id = qparams.count("id") ? qparams.at("id") : "";
+    if (id.empty()) {
+      grok_companion::ClearArchivedTabs();
+    } else {
+      grok_companion::RemoveArchivedTab(id);
+    }
+    base::DictValue out;
+    out.Set("ok", true);
+    out.Set("items", grok_companion::GetArchivedTabs());
+    SendJson(server, connection_id, net::HTTP_OK, std::move(out));
     return true;
   }
 

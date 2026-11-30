@@ -5,6 +5,8 @@
 #define CHROME_BROWSER_UI_VIEWS_XPLORER_XPLORER_SIDEBAR_CHROME_VIEW_H_
 
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
@@ -67,6 +69,12 @@ class XplorerSidebarChromeView : public views::View,
   // saved URL, and a folder is a native tab group.
   BrowserWindowInterface* browser() const { return browser_; }
   content::WebContents* ActiveWebContents() const;
+  base::WeakPtr<XplorerSidebarChromeView> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
+
+  // views::View:
+  void OnThemeChanged() override;
 
   void AddFavoriteFromActiveTab();
   void RemoveFavorite(const GURL& url);
@@ -131,6 +139,14 @@ class XplorerSidebarChromeView : public views::View,
   void ApplyPanelColor(SkColor color);
   void ShowCreateMenu(const gfx::Point& point);
   void NewFolder();
+  void CopyCurrentUrl();
+  void TidyTabs();
+  void ClearTodayTabs();
+  void SweepAutoArchiveTabs();
+  void SwitchToSpace(const std::string& space_id);
+  void PromptNewSpace();
+  void DeleteActiveSpace();
+  void RebuildSpaceSwitcher();
   void BeginRename();
   void CommitRename();
   void ApplySidebarTone();
@@ -138,8 +154,10 @@ class XplorerSidebarChromeView : public views::View,
   const raw_ptr<BrowserWindowInterface> browser_;
   const raw_ptr<Profile> profile_;
   raw_ptr<views::View> pins_ = nullptr;
+  raw_ptr<views::View> space_header_ = nullptr;
   raw_ptr<views::View> space_swatch_ = nullptr;
   raw_ptr<views::Label> space_title_ = nullptr;
+  raw_ptr<views::View> space_dots_ = nullptr;
   raw_ptr<views::Textfield> space_editor_ = nullptr;
   raw_ptr<views::LabelButton> chat_button_ = nullptr;
   raw_ptr<views::LabelButton> extensions_button_ = nullptr;
@@ -149,8 +167,10 @@ class XplorerSidebarChromeView : public views::View,
   raw_ptr<views::ImageButton> reload_button_ = nullptr;
   raw_ptr<views::Textfield> url_field_ = nullptr;
   raw_ptr<views::View> tools_ = nullptr;
-  // "Today" heads the loose tabs. Hidden when every tab sits in a folder.
+  // "Today" heads the loose tabs, with Arc-style Tidy and Clear actions.
   raw_ptr<views::View> today_label_ = nullptr;
+  raw_ptr<views::LabelButton> tidy_button_ = nullptr;
+  raw_ptr<views::LabelButton> clear_button_ = nullptr;
   void UpdateTodayLabel();
   // New tabs open at the end of the strip, below the folders. Move loose
   // tabs back up so they stay together under "Today".
@@ -160,16 +180,19 @@ class XplorerSidebarChromeView : public views::View,
   bool editing_url_ = false;
   bool showing_stop_ = false;
   bool observing_tabs_ = false;
+  std::string last_applied_space_id_;
+  std::vector<std::string> menu_space_ids_;
 
+  base::RepeatingTimer auto_archive_timer_;
   base::CallbackListSubscription onboarding_subscription_;
   std::unique_ptr<ui::SimpleMenuModel> menu_model_;
+  std::unique_ptr<ui::SimpleMenuModel> spaces_menu_;
   std::unique_ptr<ui::SimpleMenuModel> theme_menu_;
   std::unique_ptr<ui::SimpleMenuModel> tone_menu_;
   std::unique_ptr<ui::SimpleMenuModel> profile_menu_;
   ui::mojom::BrowserColorVariant panel_variant_ =
       ui::mojom::BrowserColorVariant::kTonalSpot;
   std::unique_ptr<views::MenuRunner> menu_runner_;
-  base::RepeatingTimer tone_timer_;
 
   base::WeakPtrFactory<XplorerSidebarChromeView> weak_factory_{this};
 };

@@ -5,10 +5,15 @@ const searchModel = document.getElementById('search-model');
 const browserTheme = document.getElementById('browser-theme');
 const maxTurns = document.getElementById('max-turns');
 
-function setStatus(msg, kind = '') {
+let statusTimer = null;
+function setStatus(msg, kind = '', autoClearMs = 0) {
   if (!statusEl) return;
+  if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
   statusEl.textContent = msg;
   statusEl.className = 'settings-status settings-toast' + (kind ? ` ${kind}` : '');
+  if (autoClearMs > 0 && msg) {
+    statusTimer = setTimeout(() => { statusEl.textContent = ''; statusTimer = null; }, autoClearMs);
+  }
 }
 
 function fillSelect(select, models, selected) {
@@ -67,20 +72,370 @@ async function loadTheme() {
   } catch { /* ignore */ }
 }
 
+// --------------------------------------------------------------------------
+// Search Engine settings (unified with Omnibox + New Tab /search).
+// --------------------------------------------------------------------------
+const defaultSearchEngineSelect = document.getElementById('default-search-engine');
+const customEnginesList = document.getElementById('custom-engines-list');
+const SEARCH_ENGINE_SYNC_KEY = 'xplorer_search_engine_sync';
+
+function renderSearchEngines(data) {
+  if (!data || !defaultSearchEngineSelect) return;
+  const presets = Array.isArray(data.presets) ? data.presets : [];
+  const custom = Array.isArray(data.custom_engines) ? data.custom_engines : [];
+  defaultSearchEngineSelect.innerHTML = '';
+  for (const p of presets) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name;
+    defaultSearchEngineSelect.appendChild(opt);
+  }
+  if (custom.length) {
+    const grp = document.createElement('optgroup');
+    grp.label = 'Custom';
+    for (const c of custom) {
+      const opt = document.createElement('option');
+      opt.value = c.keyword || c.id;
+      opt.textContent = `${c.name} (${c.keyword})`;
+      grp.appendChild(opt);
+    }
+    defaultSearchEngineSelect.appendChild(grp);
+  }
+  const activeId = data.default_engine?.id || data.default_engine?.keyword || '';
+  if (activeId && [...defaultSearchEngineSelect.options].some((o) => o.value === activeId)) {
+    defaultSearchEngineSelect.value = activeId;
+  }
+  defaultSearchEngineSelect.disabled = !!data.is_managed;
+
+  if (customEnginesList) {
+    customEnginesList.innerHTML = '';
+    const userCustom = custom.filter((c) => !c.prepopulated);
+    for (const c of userCustom) {
+      const row = document.createElement('div');
+      row.className = 'cli-row installed';
+      row.innerHTML = `
+        <div class="cli-row-main">
+          <div class="cli-row-info">
+            <strong>${escapeHtml(c.name)}</strong>
+            <span class="cli-row-path">${escapeHtml(c.keyword)} · ${escapeHtml(c.search_url)}</span>
+          </div>
+          <div class="cli-row-actions">
+            ${c.is_default ? '<span class="provider-badge on">Default</span>' : `<button type="button" class="settings-btn settings-btn-sm" data-se-delete="${escapeHtml(c.keyword)}">Remove</button>`}
+          </div>
+        </div>`;
+      customEnginesList.appendChild(row);
+    }
+    customEnginesList.querySelectorAll('[data-se-delete]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const kw = btn.dataset.seDelete;
+        try {
+          const res = await fetch(`/api/search-engines/custom?keyword=${encodeURIComponent(kw)}`, { method: 'DELETE' });
+          const next = await res.json();
+          if (!res.ok || next.error) throw new Error(next.error || res.statusText);
+          renderSearchEngines(next);
+          try { localStorage.setItem(SEARCH_ENGINE_SYNC_KEY, String(Date.now())); } catch {}
+          setStatus('Removed search engine', 'ok', 2000);
+        } catch (e) {
+          setStatus(e.message || 'Could not remove search engine', 'err');
+        }
+      });
+    });
+  }
+}
+
+async function loadSearchEngines() {
+  if (!defaultSearchEngineSelect) return;
+  try {
+    const res = await fetch('/api/search-engines', { cache: 'no-store' });
+    if (res.ok) renderSearchEngines(await res.json());
+  } catch { /* ignore */ }
+}
+
+defaultSearchEngineSelect?.addEventListener('change', async () => {
+  const chosen = defaultSearchEngineSelect.value;
+  if (!chosen) return;
+  setStatus('Updating search engine…');
+  try {
+    const res = await fetch('/api/search-engines/default', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: chosen }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+    renderSearchEngines(data);
+    try { localStorage.setItem(SEARCH_ENGINE_SYNC_KEY, String(Date.now())); } catch {}
+    setStatus(`Search engine set to ${data.default_engine?.name || chosen}`, 'ok', 2200);
+  } catch (e) {
+    setStatus(e.message || 'Could not update search engine', 'err');
+    loadSearchEngines();
+  }
+});
+
+(function setupAddSearchEngineForm() {
+  const toggleBtn = document.getElementById('se-add-toggle');
+  const form = document.getElementById('se-add-form');
+  const cancelBtn = document.getElementById('se-new-cancel');
+  if (!toggleBtn || !form) return;
+  toggleBtn.addEventListener('click', () => {
+    form.hidden = !form.hidden;
+    if (!form.hidden) document.getElementById('se-new-name')?.focus();
+  });
+  cancelBtn?.addEventListener('click', () => {
+    form.hidden = true;
+    form.reset();
+  });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const submitBtn = document.getElementById('se-new-submit');
+    const name = document.getElementById('se-new-name').value.trim();
+    const keyword = document.getElementById('se-new-keyword').value.trim();
+    const url = document.getElementById('se-new-url').value.trim();
+    const make_default = !!document.getElementById('se-new-default')?.checked;
+    if (!name || !keyword || !url) return;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await fetch('/api/search-engines/custom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, keyword, url, make_default }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+      form.reset();
+      form.hidden = true;
+      renderSearchEngines(data);
+      try { localStorage.setItem(SEARCH_ENGINE_SYNC_KEY, String(Date.now())); } catch {}
+      setStatus(`Added ${name}`, 'ok', 2200);
+    } catch (e) {
+      setStatus(e.message || 'Could not add search engine', 'err');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+})();
+
 async function init() {
   startThemeWatcher();
   const settings = await fetchSettings();
   const models = settings.models || await fetchModels();
 
-  if (searchHome) searchHome.value = settings.search_home || SEARCH_HOME_BUILD;
+  if (searchHome) searchHome.value = settings.search_home || SEARCH_HOME_WEB;
   fillSelect(chatModel, models, settings.model || DEFAULT_MODEL);
   fillSelect(searchModel, models, settings.search_model || SEARCH_DEFAULT_MODEL);
   if (maxTurns) maxTurns.value = settings.max_turns || 50;
-  await loadCliProviders();
-  await loadAccount();
-  await loadClaude();
-  await loadTheme();
+
+  // Populate bookmarks & favorites from the single initial settings fetch (no extra round-trips).
+  populateBookmarksFromSettings(settings);
+  populateFavoritesFromSettings(settings);
+
+  await Promise.all([
+    loadSearchEngines(),
+    loadSpaces(),
+    loadArchive(),
+    loadCliProviders(false),
+    loadAccount(),
+    loadClaude(),
+    loadTheme(),
+    loadUpdates(),
+  ]);
 }
+
+// --------------------------------------------------------------------------
+// Arc-style Spaces & Auto-Archive settings.
+// --------------------------------------------------------------------------
+const spacesListEl = document.getElementById('spaces-list');
+const spacesCountEl = document.getElementById('spaces-count');
+
+function renderSpaces(data) {
+  if (!spacesListEl || !data) return;
+  const spaces = Array.isArray(data.spaces) ? data.spaces : [];
+  if (spacesCountEl) {
+    spacesCountEl.textContent = `${spaces.length} ${spaces.length === 1 ? 'space' : 'spaces'}`;
+    spacesCountEl.className = 'provider-badge on';
+  }
+  spacesListEl.innerHTML = '';
+  for (const s of spaces) {
+    const row = document.createElement('div');
+    row.className = 'cli-row installed';
+    const dotColor = /^#[0-9a-fA-F]{6}$/.test(s.color || '') ? s.color : '#7D8794';
+    row.innerHTML = `
+      <div class="cli-row-main">
+        <div class="cli-row-info" style="flex-direction:row;align-items:center;gap:10px">
+          <span style="width:14px;height:14px;border-radius:50%;background:${dotColor};border:1px solid rgba(128,128,128,.35);flex-shrink:0;display:inline-block"></span>
+          <strong>${escapeHtml(s.name)}</strong>
+        </div>
+        <div class="cli-row-actions">
+          ${s.active ? '<span class="provider-badge on">Active</span>' : `<button type="button" class="settings-btn settings-btn-sm" data-space-switch="${escapeHtml(s.id)}">Switch</button>`}
+          ${spaces.length > 1 ? `<button type="button" class="settings-btn settings-btn-sm" data-space-delete="${escapeHtml(s.id)}">Delete</button>` : ''}
+        </div>
+      </div>`;
+    spacesListEl.appendChild(row);
+  }
+  spacesListEl.querySelectorAll('[data-space-switch]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/spaces/active', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: btn.dataset.spaceSwitch }),
+        });
+        const next = await res.json();
+        if (!res.ok || next.error) throw new Error(next.error || res.statusText);
+        renderSpaces(next);
+        setStatus('Switched Space', 'ok', 1800);
+      } catch (e) {
+        setStatus(e.message || 'Could not switch Space', 'err');
+      }
+    });
+  });
+  spacesListEl.querySelectorAll('[data-space-delete]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await fetch(`/api/spaces?id=${encodeURIComponent(btn.dataset.spaceDelete)}`, { method: 'DELETE' });
+        const next = await res.json();
+        if (!res.ok || next.error) throw new Error(next.error || res.statusText);
+        renderSpaces(next);
+        setStatus('Deleted Space', 'ok', 1800);
+      } catch (e) {
+        setStatus(e.message || 'Could not delete Space', 'err');
+      }
+    });
+  });
+}
+
+async function loadSpaces() {
+  if (!spacesListEl) return;
+  try {
+    const res = await fetch('/api/spaces', { cache: 'no-store' });
+    if (res.ok) renderSpaces(await res.json());
+  } catch { /* ignore */ }
+}
+
+(function setupSpaceForm() {
+  const toggleBtn = document.getElementById('space-add-toggle');
+  const form = document.getElementById('space-add-form');
+  const cancelBtn = document.getElementById('space-new-cancel');
+  if (!toggleBtn || !form) return;
+  toggleBtn.addEventListener('click', () => {
+    form.hidden = !form.hidden;
+    if (!form.hidden) document.getElementById('space-new-name')?.focus();
+  });
+  cancelBtn?.addEventListener('click', () => { form.hidden = true; form.reset(); });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const name = document.getElementById('space-new-name').value.trim();
+    const color = document.getElementById('space-new-color').value || '#8CABE4';
+    if (!name) return;
+    try {
+      const res = await fetch('/api/spaces', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, color, activate: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+      form.reset();
+      form.hidden = true;
+      renderSpaces(data);
+      setStatus(`Created Space "${name}"`, 'ok', 2000);
+    } catch (e) {
+      setStatus(e.message || 'Could not create Space', 'err');
+    }
+  });
+})();
+
+const autoArchiveSelect = document.getElementById('auto-archive-hours');
+const archiveListEl = document.getElementById('archive-list');
+const archiveCountEl = document.getElementById('archive-count');
+const archiveClearBtn = document.getElementById('archive-clear');
+
+function renderArchive(data) {
+  if (!data) return;
+  if (autoArchiveSelect && typeof data.auto_archive_hours === 'number') {
+    autoArchiveSelect.value = String(data.auto_archive_hours);
+  }
+  const items = Array.isArray(data.items) ? data.items : [];
+  if (archiveCountEl) {
+    archiveCountEl.textContent = items.length ? `${items.length} archived` : 'Empty';
+    archiveCountEl.className = items.length ? 'provider-badge on' : 'provider-badge';
+  }
+  if (archiveClearBtn) archiveClearBtn.hidden = items.length === 0;
+  if (!archiveListEl) return;
+  archiveListEl.innerHTML = '';
+  if (!items.length) {
+    archiveListEl.innerHTML = '<p class="settings-hint">No archived tabs yet. Click <b>Clear</b> next to Today in the sidebar to archive loose tabs.</p>';
+    return;
+  }
+  for (const item of items.slice(0, 50)) {
+    const row = document.createElement('div');
+    row.className = 'cli-row installed';
+    row.innerHTML = `
+      <div class="cli-row-main">
+        <div class="cli-row-info">
+          <strong>${escapeHtml(item.title || item.url)}</strong>
+          <span class="cli-row-path">${escapeHtml(item.url)}</span>
+        </div>
+        <div class="cli-row-actions">
+          <button type="button" class="settings-btn settings-btn-sm" data-archive-restore="${escapeHtml(item.id)}">Restore</button>
+        </div>
+      </div>`;
+    archiveListEl.appendChild(row);
+  }
+  archiveListEl.querySelectorAll('[data-archive-restore]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/archive/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: btn.dataset.archiveRestore }),
+        });
+        const next = await res.json();
+        if (!res.ok || next.error) throw new Error(next.error || res.statusText);
+        renderArchive({ auto_archive_hours: Number(autoArchiveSelect?.value || 0), items: next.items || [] });
+        setStatus('Restored tab', 'ok', 1800);
+      } catch (e) {
+        setStatus(e.message || 'Could not restore tab', 'err');
+      }
+    });
+  });
+}
+
+async function loadArchive() {
+  if (!autoArchiveSelect && !archiveListEl) return;
+  try {
+    const res = await fetch('/api/archive', { cache: 'no-store' });
+    if (res.ok) renderArchive(await res.json());
+  } catch { /* ignore */ }
+}
+
+autoArchiveSelect?.addEventListener('change', async () => {
+  const hours = parseInt(autoArchiveSelect.value, 10) || 0;
+  try {
+    const res = await fetch('/api/archive/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auto_archive_hours: hours }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+    setStatus(hours ? `Auto-archive set to ${autoArchiveSelect.options[autoArchiveSelect.selectedIndex].text}` : 'Auto-archive turned off', 'ok', 2200);
+  } catch (e) {
+    setStatus(e.message || 'Could not save auto-archive setting', 'err');
+  }
+});
+
+archiveClearBtn?.addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/archive', { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || res.statusText);
+    renderArchive({ auto_archive_hours: Number(autoArchiveSelect?.value || 0), items: data.items || [] });
+    setStatus('Cleared archived tabs', 'ok', 1800);
+  } catch (e) {
+    setStatus(e.message || 'Could not clear archive', 'err');
+  }
+});
 
 // --------------------------------------------------------------------------
 // Pluggable Local AI CLI providers (Claude Code, Google Antigravity, Grok
@@ -315,11 +670,12 @@ function renderCliProviders(providers) {
   }
 }
 
-async function loadCliProviders() {
+async function loadCliProviders(forceRefresh = false) {
   const listEl = document.getElementById('cli-providers-list');
   if (!listEl) return;
   try {
-    const res = await fetch('/api/cli-providers', { cache: 'no-store' });
+    const url = forceRefresh ? '/api/cli-providers?refresh=1' : '/api/cli-providers';
+    const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) throw new Error('CLI providers endpoint unavailable');
     const data = await res.json();
     renderCliProviders(data.providers || []);
@@ -330,11 +686,10 @@ async function loadCliProviders() {
 }
 
 document.getElementById('cli-rescan')?.addEventListener('click', async () => {
-  setStatus('Scanning local CLIs…');
-  await loadCliProviders();
+  setStatus('Scanning local CLIs & models…');
+  await loadCliProviders(true);
   await refreshModelsDropdown();
-  setStatus('Scan complete', 'ok');
-  setTimeout(() => setStatus(''), 1800);
+  setStatus('Scan complete', 'ok', 1800);
 });
 
 (function setupAddCliForm() {
@@ -420,11 +775,23 @@ async function loadClaude(prefetched) {
   else status.textContent = st.error ? `Sign-in failed: ${st.error}` : 'Not signed in';
 
   $c('claude-copy').onclick = async () => {
+    const codeEl = $c('claude-install-cmd');
     try {
-      await navigator.clipboard.writeText($c('claude-install-cmd').textContent);
+      await navigator.clipboard.writeText(codeEl.textContent);
       $c('claude-copy').textContent = 'Copied';
       setTimeout(() => { $c('claude-copy').textContent = 'Copy'; }, 1500);
-    } catch { /* select it instead */ }
+    } catch {
+      try {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(codeEl);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand('copy');
+        $c('claude-copy').textContent = 'Copied';
+        setTimeout(() => { $c('claude-copy').textContent = 'Copy'; }, 1500);
+      } catch { /* user can copy selected text */ }
+    }
   };
   recheck.onclick = () => loadClaude();
   signin.onclick = async () => {
@@ -434,7 +801,7 @@ async function loadClaude(prefetched) {
       const res = await fetch('/api/claude/login', { method: 'POST', cache: 'no-store' });
       const next = await res.json();
       if (next.error && !next.running) throw new Error(next.error);
-      await loadClaude(next);
+      await loadClaude(next.installed === undefined ? undefined : next);
       $c('claude-code')?.focus();
     } catch (e) {
       status.textContent = e.message || 'Could not start sign-in.';
@@ -456,7 +823,12 @@ async function loadClaude(prefetched) {
       });
       const next = await res.json();
       $c('claude-code').value = '';
-      await loadClaude(next);
+      if (next.installed === undefined) {
+        await loadClaude();
+      } else {
+        await loadClaude(next);
+      }
+      if (next.signed_in) await refreshModelsDropdown();
       if (next.error && !next.signed_in) status.textContent = `Sign-in failed: ${next.error}`;
     } finally {
       submit.disabled = false;
@@ -467,7 +839,9 @@ async function loadClaude(prefetched) {
     signout.disabled = true;
     try {
       const res = await fetch('/api/claude/logout', { method: 'POST', cache: 'no-store' });
-      await loadClaude(await res.json());
+      const next = await res.json();
+      await loadClaude(next.installed === undefined ? undefined : next);
+      await refreshModelsDropdown();
     } finally {
       signout.disabled = false;
     }
@@ -504,6 +878,7 @@ async function loadAccount() {
       }
       out.disabled = false;
       await loadAccount();
+      await refreshModelsDropdown();
     };
   }
   if (btn) {
@@ -531,6 +906,7 @@ async function loadAccount() {
       }
       btn.disabled = false;
       await loadAccount();
+      await refreshModelsDropdown();
     };
   }
 }
@@ -539,8 +915,7 @@ async function persist(partial) {
   setStatus('Saving…');
   try {
     await saveSettings(partial);
-    setStatus('Saved', 'ok');
-    setTimeout(() => setStatus(''), 2000);
+    setStatus('Saved', 'ok', 2000);
   } catch (e) {
     setStatus(e.message, 'err');
   }
@@ -579,8 +954,11 @@ browserTheme?.addEventListener('change', async () => {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
-    setStatus('Theme updated', 'ok');
-    setTimeout(() => setStatus(''), 2000);
+    applySystemTheme(browserTheme.value);
+    lastPaletteKey = null;
+    applyBrowserPalette();
+    try { localStorage.setItem('xplorer_theme_sync', String(Date.now())); } catch {}
+    setStatus('Theme updated', 'ok', 2000);
   } catch (e) {
     setStatus(e.message, 'err');
   }
@@ -675,6 +1053,7 @@ function makeBookmarkRow(bm = {}) {
   label.type = 'text';
   label.className = 'tb-label';
   label.placeholder = 'Label';
+  label.maxLength = 40;
   label.value = bm.label || '';
   const url = document.createElement('input');
   url.type = 'text';
@@ -719,7 +1098,9 @@ function collectBookmarks() {
   let nextId = maxBookmarkId() + 1;
   bookmarksEditor.querySelectorAll('.tb-pill').forEach((card) => {
     const label = card.querySelector('.tb-label')?.value.trim() || '';
-    const url = card.querySelector('.tb-href')?.value.trim() || '';
+    let url = card.querySelector('.tb-href')?.value.trim() || '';
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
     let id = card.dataset.bmId;
     if (!id) {
       id = String(nextId);
@@ -731,22 +1112,25 @@ function collectBookmarks() {
   return out;
 }
 
-async function loadBookmarksEditor() {
+function populateBookmarksFromSettings(settings) {
   let bookmarks = [];
+  const stored = settings?.bookmarks;
+  if (Array.isArray(stored)) {
+    bookmarks = stored.map((b) => ({
+      id: b.id != null ? String(b.id) : '',
+      label: b.label || '',
+      url: b.url || '',
+    }));
+  }
+  renderBookmarksEditor(bookmarks);
+}
+
+async function loadBookmarksEditor() {
   try {
-    const settings = await fetchSettings();
-    const stored = settings.bookmarks;
-    if (Array.isArray(stored)) {
-      bookmarks = stored.map((b) => ({
-        id: b.id != null ? String(b.id) : '',
-        label: b.label || '',
-        url: b.url || '',
-      }));
-    }
+    populateBookmarksFromSettings(await fetchSettings());
   } catch (e) {
     setBookmarksStatus(e.message, 'err');
   }
-  renderBookmarksEditor(bookmarks);
 }
 
 bookmarksAdd?.addEventListener('click', () => {
@@ -761,12 +1145,11 @@ document.getElementById('bookmarks-save')?.addEventListener('click', async () =>
     await saveSettings({ bookmarks: collectBookmarks() });
     setBookmarksStatus('Saved — changes apply immediately in Xplor', 'ok');
     setTimeout(() => setBookmarksStatus(''), 3000);
+    loadBookmarksEditor();
   } catch (e) {
     setBookmarksStatus(e.message, 'err');
   }
 });
-
-loadBookmarksEditor();
 
 // --------------------------------------------------------------------------
 // Favorites editor: the pinned app row, stored under "pinned_apps" as an
@@ -775,6 +1158,7 @@ loadBookmarksEditor();
 const favoritesEditor = document.getElementById('favorites-editor');
 const favoritesStatus = document.getElementById('favorites-status');
 const FAVORITES_MAX = 12;
+let favoritesDirty = false;
 
 function setFavoritesStatus(msg, kind = '') {
   if (!favoritesStatus) return;
@@ -790,24 +1174,29 @@ function syncFavoritesAdd() {
   if (badge) badge.textContent = `${count} / ${FAVORITES_MAX}`;
 }
 
-async function loadFavoritesEditor() {
+function populateFavoritesFromSettings(settings) {
   if (!favoritesEditor) return;
   let favorites = [];
-  try {
-    const settings = await fetchSettings();
-    if (Array.isArray(settings.pinned_apps)) {
-      favorites = settings.pinned_apps.map((f, i) => ({
-        id: f.id != null ? String(f.id) : String(i + 1),
-        label: f.label || '',
-        url: f.url || '',
-      }));
-    }
-  } catch (e) {
-    setFavoritesStatus(e.message, 'err');
+  if (Array.isArray(settings?.pinned_apps)) {
+    favorites = settings.pinned_apps.map((f, i) => ({
+      id: f.id != null ? String(f.id) : String(i + 1),
+      label: f.label || '',
+      url: f.url || '',
+    }));
   }
   favoritesEditor.innerHTML = '';
   for (const f of favorites) favoritesEditor.appendChild(makeBookmarkRow(f));
+  favoritesDirty = false;
   syncFavoritesAdd();
+}
+
+async function loadFavoritesEditor() {
+  if (!favoritesEditor) return;
+  try {
+    populateFavoritesFromSettings(await fetchSettings());
+  } catch (e) {
+    setFavoritesStatus(e.message, 'err');
+  }
 }
 
 document.getElementById('favorites-add')?.addEventListener('click', () => {
@@ -815,10 +1204,15 @@ document.getElementById('favorites-add')?.addEventListener('click', () => {
   const card = makeBookmarkRow({ id: String(favoritesEditor.children.length + 1) });
   favoritesEditor.appendChild(card);
   card.querySelector('.tb-label')?.focus();
+  favoritesDirty = true;
   syncFavoritesAdd();
 });
+favoritesEditor?.addEventListener('input', () => { favoritesDirty = true; });
 favoritesEditor?.addEventListener('click', (e) => {
-  if (e.target.closest('.tb-pill-remove')) setTimeout(syncFavoritesAdd, 0);
+  if (e.target.closest('.tb-pill-remove') || e.target.closest('.tb-order-btn')) {
+    favoritesDirty = true;
+    setTimeout(syncFavoritesAdd, 0);
+  }
 });
 
 document.getElementById('favorites-save')?.addEventListener('click', async () => {
@@ -827,12 +1221,13 @@ document.getElementById('favorites-save')?.addEventListener('click', async () =>
     let url = card.querySelector('.tb-href')?.value.trim() || '';
     if (!url) return;
     if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-    const label = card.querySelector('.tb-label')?.value.trim() || '';
+    const label = (card.querySelector('.tb-label')?.value.trim() || '').slice(0, 40);
     list.push({ id: String(i + 1), label, url });
   });
   setFavoritesStatus('Saving…');
   try {
     await saveSettings({ pinned_apps: list });
+    favoritesDirty = false;
     setFavoritesStatus('Saved. The sidebar updates right away.', 'ok');
     setTimeout(() => setFavoritesStatus(''), 3000);
     loadFavoritesEditor();
@@ -841,10 +1236,12 @@ document.getElementById('favorites-save')?.addEventListener('click', async () =>
   }
 });
 
-loadFavoritesEditor();
-// Right-click edits in the sidebar change the same list.
+// Right-click edits in the sidebar change the same list — refresh on focus
+// ONLY when the user has no unsaved edits in progress.
 window.addEventListener('focus', () => {
-  if (!document.activeElement?.closest?.('#favorites-editor')) loadFavoritesEditor();
+  if (!favoritesDirty && !document.activeElement?.closest?.('#favorites-editor')) {
+    loadFavoritesEditor();
+  }
 });
 
 // --------------------------------------------------------------------------
@@ -880,6 +1277,7 @@ async function loadUpdates() {
 }
 
 updatesAutoCheck?.addEventListener('change', async () => {
+  const prev = !updatesAutoCheck.checked;
   setUpdatesStatus('Saving…');
   try {
     const res = await fetch('/api/update/controls/auto-check', {
@@ -898,6 +1296,7 @@ updatesAutoCheck?.addEventListener('change', async () => {
     );
     setTimeout(() => setUpdatesStatus(''), 2500);
   } catch (e) {
+    updatesAutoCheck.checked = prev;
     setUpdatesStatus(e.message, 'err');
   }
 });
@@ -907,13 +1306,25 @@ updatesCheckBtn?.addEventListener('click', async () => {
   try {
     const res = await fetch('/api/update/controls/check', { method: 'POST' });
     if (!res.ok) throw new Error(res.statusText);
-    setUpdatesStatus('Checking — Xplor will show a dialog if an update is available.', 'ok');
-    setTimeout(() => setUpdatesStatus(''), 4000);
+    const st = await fetchUpdateStatus();
+    if (st && st.os !== 'mac') {
+      await new Promise((r) => setTimeout(r, 1800));
+      const next = await fetchUpdateStatus();
+      if (next && next.available) {
+        setUpdatesStatus(`Xplor v${next.latest} is available.`, 'ok');
+        mountUpdateBanner();
+      } else if (next && next.error) {
+        setUpdatesStatus(next.error, 'err');
+      } else {
+        setUpdatesStatus(`You're up to date (${next?.current || updatesVersion?.textContent || 'latest'}).`, 'ok');
+      }
+    } else {
+      setUpdatesStatus('Checking — Xplor will show a dialog if an update is available.', 'ok');
+      setTimeout(() => setUpdatesStatus(''), 4000);
+    }
   } catch (e) {
     setUpdatesStatus(e.message, 'err');
   }
 });
-
-loadUpdates();
 
 init().catch((e) => setStatus(e.message, 'err'));

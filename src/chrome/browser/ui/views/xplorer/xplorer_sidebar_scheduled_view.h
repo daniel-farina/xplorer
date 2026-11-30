@@ -57,6 +57,7 @@ class XplorerSidebarScheduledView : public views::View {
 
   const raw_ptr<BrowserWindowInterface> browser_;
   base::RepeatingTimer refresh_timer_;
+  std::string last_snapshot_sig_;
   base::WeakPtrFactory<XplorerSidebarScheduledView> weak_factory_{this};
 };
 

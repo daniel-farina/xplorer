@@ -5,8 +5,17 @@ const submitBtn = $('#search-submit') || form?.querySelector('button[type="submi
 const modesEl = $('#search-modes');
 const leadIcon = $('#search-lead-icon');
 const errorEl = $('#search-error');
+const engineSelect = $('#search-engine-select');
+
+const SEARCH_ENGINE_SYNC_KEY = 'xplorer_search_engine_sync';
 
 let mode = 'web';
+let activeEngine = {
+  id: 'google',
+  name: 'Google',
+  keyword: 'google.com',
+  search_url: 'https://www.google.com/search?q={searchTerms}',
+};
 
 const LEAD_ICONS = {
   web: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
@@ -17,6 +26,16 @@ function showSearchError(msg) {
   if (!errorEl) return;
   errorEl.textContent = msg || '';
   errorEl.hidden = !msg;
+}
+
+function updatePlaceholder() {
+  if (!input) return;
+  if (mode === 'imagine') {
+    input.placeholder = 'Describe an image to imagine…';
+  } else {
+    const name = activeEngine?.name || 'the web';
+    input.placeholder = `Search ${name} or enter a URL…`;
+  }
 }
 
 function syncUrl() {
@@ -40,35 +59,132 @@ function setMode(next) {
   if (leadIcon) leadIcon.innerHTML = LEAD_ICONS[mode] || LEAD_ICONS.web;
   const label = submitBtn?.querySelector('span');
   if (label) label.textContent = mode === 'imagine' ? 'Create' : 'Search';
-  input.placeholder = mode === 'imagine'
-    ? 'Describe an image to imagine…'
-    : 'Search the web with Grok…';
+  updatePlaceholder();
   showSearchError('');
   syncUrl();
   persistSearchMode(mode);
 }
 
-async function openGrokWebQuery(query) {
+function looksLikeDirectUrl(raw) {
+  const s = raw.trim();
+  if (!s || /\s/.test(s)) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^localhost(:\d+)?(\/|$)/i.test(s) || /^127\.0\.0\.1(:\d+)?(\/|$)/.test(s)) {
+    return `http://${s}`;
+  }
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#].*)?$/i.test(s)) {
+    return `https://${s}`;
+  }
+  return null;
+}
+
+function applyEnginesSnapshot(data) {
+  if (!data) return;
+  if (data.default_engine && data.default_engine.name) {
+    activeEngine = data.default_engine;
+  }
+  if (engineSelect) {
+    const presets = Array.isArray(data.presets) ? data.presets : [];
+    const custom = Array.isArray(data.custom_engines) ? data.custom_engines : [];
+    if (presets.length || custom.length) {
+      engineSelect.innerHTML = '';
+      for (const p of presets) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name;
+        engineSelect.appendChild(opt);
+      }
+      if (custom.length) {
+        const grp = document.createElement('optgroup');
+        grp.label = 'Custom';
+        for (const c of custom) {
+          const opt = document.createElement('option');
+          opt.value = c.keyword || c.id;
+          opt.textContent = c.name;
+          grp.appendChild(opt);
+        }
+        engineSelect.appendChild(grp);
+      }
+    }
+    const selVal = activeEngine?.id || activeEngine?.keyword || '';
+    if (selVal && [...engineSelect.options].some((o) => o.value === selVal)) {
+      engineSelect.value = selVal;
+    }
+    engineSelect.disabled = !!data.is_managed;
+  }
+  updatePlaceholder();
+}
+
+async function loadSearchEngines() {
+  try {
+    const res = await fetch('/api/search-engines', { cache: 'no-store' });
+    if (!res.ok) return;
+    applyEnginesSnapshot(await res.json());
+  } catch {
+    // Keep defaults if gateway is unavailable.
+  }
+}
+
+engineSelect?.addEventListener('change', async () => {
+  const chosen = engineSelect.value;
+  if (!chosen) return;
+  try {
+    const res = await fetch('/api/search-engines/default', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: chosen }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      showSearchError(data.error || 'Could not change search engine');
+      await loadSearchEngines();
+      return;
+    }
+    applyEnginesSnapshot(data);
+    try { localStorage.setItem(SEARCH_ENGINE_SYNC_KEY, String(Date.now())); } catch {}
+    showSearchError('');
+    input?.focus();
+  } catch (err) {
+    showSearchError(`Could not change search engine: ${err.message}`);
+  }
+});
+
+async function executeSearch(query) {
   showSearchError('');
+  const direct = mode === 'web' ? looksLikeDirectUrl(query) : null;
+  if (direct) {
+    window.location.href = direct;
+    return;
+  }
   if (submitBtn) submitBtn.disabled = true;
   try {
-    let dest;
     if (mode === 'imagine') {
-      dest = await imagineUrlForQuery(query, 'https://grok.com/imagine');
-    } else {
-      const res = await fetch('/api/page/grok-web', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: query.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || res.statusText);
-      if (!data.grok_url) throw new Error('missing grok_url');
-      dest = data.grok_url;
+      window.location.href = await imagineUrlForQuery(query, 'https://grok.com/imagine');
+      return;
     }
-    window.location.href = dest;
+    const engId = activeEngine?.id || '';
+    if (engId === 'grok') {
+      window.location.href = `https://grok.com/?q=${encodeURIComponent(query.trim())}`;
+      return;
+    }
+    if (engId === 'xplor_ai') {
+      window.location.href = `/?q=${encodeURIComponent(query.trim())}`;
+      return;
+    }
+    const res = await fetch(`/api/search/resolve?q=${encodeURIComponent(query.trim())}`, {
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.url) {
+        window.location.href = data.url;
+        return;
+      }
+    }
+    const tpl = activeEngine?.search_url || 'https://www.google.com/search?q={searchTerms}';
+    window.location.href = tpl.replace('{searchTerms}', encodeURIComponent(query.trim()));
   } catch (err) {
-    showSearchError(`Could not open Grok: ${err.message}`);
+    showSearchError(`Search failed: ${err.message}`);
   } finally {
     if (submitBtn) submitBtn.disabled = false;
   }
@@ -87,7 +203,7 @@ form?.addEventListener('submit', async (e) => {
   if (!q) return;
   persistSearchQuery(q);
   syncUrl();
-  await openGrokWebQuery(q);
+  await executeSearch(q);
 });
 
 input?.addEventListener('input', () => {
@@ -96,41 +212,15 @@ input?.addEventListener('input', () => {
   syncUrl();
 });
 
-mountGrokToolbar({
-  pageHome: SEARCH_HOME_WEB,
-  onSwitch: async (saved, updated) => {
-    const params = new URLSearchParams();
-    const q = input.value.trim();
-    if (q) params.set('q', q);
-    if (mode !== 'web') params.set('mode', mode);
-    const suffix = params.toString() ? `?${params.toString()}` : '';
-    if (saved === SEARCH_HOME_BUILD) {
-      window.location.href = `/${suffix}`;
-    } else if (saved === SEARCH_HOME_WIKI) {
-      window.location.href = wikiUrlForQuery(
-        q || getStoredSearchQuery(),
-        updated?.grok_wiki_url || 'https://grokipedia.com/',
-      );
-    } else {
-      window.location.href = `/search${suffix}`;
-    }
-  },
+window.addEventListener('storage', (e) => {
+  if (e.key === SEARCH_ENGINE_SYNC_KEY) loadSearchEngines();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') loadSearchEngines();
 });
 
 startThemeWatcher();
-
-async function initSearchModelFromSettings() {
-  try {
-    const settings = await fetchSettings();
-    if (settings && settings.search_model) {
-      persistSearchModel(settings.search_model);
-    }
-  } catch {
-    // fall back to localStorage / default
-  }
-}
-
-initSearchModelFromSettings().catch(() => {});
+loadSearchEngines();
 
 const urlParams = new URLSearchParams(location.search);
 const modeParam = urlParams.get('mode');
@@ -144,5 +234,5 @@ const urlQuery = urlParams.get('q');
 if (urlQuery) {
   input.value = urlQuery;
   syncUrl();
-  openGrokWebQuery(urlQuery);
+  loadSearchEngines().then(() => executeSearch(urlQuery));
 }

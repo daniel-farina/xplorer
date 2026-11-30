@@ -77,6 +77,9 @@ base::DictValue RemoveCustomProvider(const std::string& id);
 // Verifies that the provider binary resolves and runs a quick `--version` probe.
 base::DictValue TestProvider(const std::string& id);
 
+// Clears all cached sub-model discovery results so the next query probes fresh.
+void InvalidateAllModelCaches();
+
 // Returns model entries `{id: "cli:<id>", label: "<Name>", provider: "local-cli",
 // cli_id: "<id>"}` for every installed and enabled provider.
 base::ListValue ListEnabledModelEntries();

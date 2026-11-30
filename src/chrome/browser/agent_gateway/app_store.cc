@@ -68,9 +68,37 @@ base::Lock& AppBuildsLock() {
   return *lock;
 }
 
+base::Lock& RegistryLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+
 std::string PathOnly(const std::string& path) {
-  return base::SplitString(path, "?", base::TRIM_WHITESPACE,
-                           base::SPLIT_WANT_NONEMPTY)[0];
+  const size_t q = path.find('?');
+  return q == std::string::npos ? path : path.substr(0, q);
+}
+
+std::string PercentDecode(const std::string& input) {
+  std::string out;
+  out.reserve(input.size());
+  for (size_t i = 0; i < input.size(); ++i) {
+    if (input[i] == '%' && i + 2 < input.size()) {
+      int hi = 0, lo = 0;
+      auto hex = [](char c, int* v) {
+        if (c >= '0' && c <= '9') { *v = c - '0'; return true; }
+        if (c >= 'a' && c <= 'f') { *v = 10 + (c - 'a'); return true; }
+        if (c >= 'A' && c <= 'F') { *v = 10 + (c - 'A'); return true; }
+        return false;
+      };
+      if (hex(input[i + 1], &hi) && hex(input[i + 2], &lo)) {
+        out.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    }
+    out.push_back(input[i]);
+  }
+  return out;
 }
 
 // True if the request carries an Origin header from a NON-loopback site — i.e. a
@@ -166,38 +194,9 @@ bool ZipAppDirectoryOnWorker(const base::FilePath& dir, std::string* out_bytes) 
   }
   base::FilePath zip_path = temp_dir.AppendASCII("export.zip");
 
-#if BUILDFLAG(IS_WIN)
-  // Windows ships no `zip` CLI; use Chromium's cross-platform zip utility.
-  // zip::Zip writes every file under |dir| into |zip_path| with paths
-  // relative to |dir| — equivalent to the POSIX `cd dir; zip -r . ` below.
+  // Use Chromium's built-in cross-platform zip utility on all platforms
+  // (macOS, Linux, Windows) — no external `/usr/bin/zip` CLI dependency.
   const bool produced = zip::Zip(dir, zip_path, /*include_hidden_files=*/true);
-#else
-  base::FilePath zip_bin(FILE_PATH_LITERAL("/usr/bin/zip"));
-  if (!base::PathExists(zip_bin))
-    zip_bin = base::FilePath(FILE_PATH_LITERAL("/bin/zip"));
-  if (!base::PathExists(zip_bin)) {
-    base::DeletePathRecursively(temp_dir);
-    return false;
-  }
-
-  base::CommandLine cmd(zip_bin);
-  cmd.AppendArg("-r");
-  cmd.AppendArg("-q");
-  cmd.AppendArgPath(zip_path);
-  cmd.AppendArg(".");
-
-  base::LaunchOptions options;
-  options.current_directory = dir;
-  base::Process process = base::LaunchProcess(cmd, options);
-  if (!process.IsValid()) {
-    base::DeletePathRecursively(temp_dir);
-    return false;
-  }
-  int exit_code = 0;
-  const bool finished = process.WaitForExitWithTimeout(base::Seconds(60),
-                                                     &exit_code);
-  const bool produced = finished && exit_code == 0;
-#endif
 
   const bool ok = produced &&
                   base::ReadFileToString(zip_path, out_bytes) &&
@@ -262,6 +261,7 @@ bool EnsureAppsRoot() {
 }
 
 base::DictValue LoadRegistry() {
+  base::AutoLock lock(RegistryLock());
   if (!EnsureAppsRoot())
     return base::DictValue();
   std::string json;
@@ -272,11 +272,18 @@ base::DictValue LoadRegistry() {
 }
 
 void SaveRegistry(const base::DictValue& data) {
+  base::AutoLock lock(RegistryLock());
   if (!EnsureAppsRoot())
     return;
   std::string json;
   base::JSONWriter::Write(data, &json);
-  base::WriteFile(RegistryFile(), json);
+  base::FilePath dst = RegistryFile();
+  base::FilePath tmp = dst.AddExtensionASCII("tmp");
+  if (base::WriteFile(tmp, json)) {
+    base::ReplaceFile(tmp, dst, nullptr);
+  } else {
+    base::WriteFile(dst, json);
+  }
 }
 
 base::ListValue* AppsList(base::DictValue& registry) {
@@ -331,17 +338,16 @@ void MigrateAppPaths(base::DictValue& registry) {
     if (!path || path->empty())
       continue;
     std::string updated = *path;
-    static constexpr const char* kLegacySegments[] = {
-        "/.xplorer/", "/.xbrowser/"};
+    static constexpr const char* kLegacySegments[] = {"/.xbrowser/"};
     for (const char* legacy : kLegacySegments) {
       size_t pos = 0;
       while ((pos = updated.find(legacy, pos)) != std::string::npos) {
         updated.replace(pos, strlen(legacy), "/.xplorer/");
         pos += strlen("/.xplorer/");
-        changed = true;
       }
     }
     if (updated != *path) {
+      changed = true;
       base::FilePath candidate = base::FilePath::FromUTF8Unsafe(updated);
       if (!base::DirectoryExists(candidate) && id && !id->empty()) {
         base::FilePath fallback = root.AppendASCII(*id);
@@ -510,18 +516,6 @@ bool LaunchAppRuntimeServer(const std::string& app_id,
   return true;
 }
 
-void EnsureAppRuntime(base::DictValue& registry, base::DictValue* app) {
-  if (!app)
-    return;
-  const std::string* app_id = app->FindString("id");
-  if (!app_id || app_id->empty())
-    return;
-  const int port = GetOrAssignRuntimePort(registry, app);
-  base::FilePath app_path = ResolveAppPath(*app);
-  if (!app_path.empty())
-    LaunchAppRuntimeServer(*app_id, app_path, port);
-}
-
 bool AppRuntimeAlive(const std::string& app_id) {
   auto it = g_app_runtime_servers->find(app_id);
   if (it == g_app_runtime_servers->end() || !it->second.process.IsValid())
@@ -578,19 +572,70 @@ base::DictValue AppToJson(const base::DictValue& app, int gateway_port) {
 bool ServeAppStaticFile(net::HttpServer* server,
                         int connection_id,
                         const base::FilePath& app_path,
-                        const std::string& rel_path) {
-  std::string rel = rel_path.empty() ? "index.html" : rel_path;
-  base::FilePath target = app_path.AppendASCII(rel);
-  if (!IsPathInside(app_path, target) || !base::PathExists(target)) {
+                        const std::string& rel_path,
+                        const std::string& app_id = std::string()) {
+  std::string rel = PercentDecode(rel_path);
+  while (!rel.empty() && rel.front() == '/')
+    rel.erase(rel.begin());
+  if (rel.empty())
+    rel = "index.html";
+  // Reject path traversal components before joining.
+  if (rel.find("..") != std::string::npos || rel.find('\\') != std::string::npos) {
+    base::DictValue err;
+    err.Set("error", "invalid path");
+    SendJson(server, connection_id, net::HTTP_BAD_REQUEST, std::move(err));
+    return true;
+  }
+  base::FilePath target = app_path;
+  for (const std::string& seg :
+       base::SplitString(rel, "/", base::KEEP_WHITESPACE,
+                         base::SPLIT_WANT_NONEMPTY)) {
+    target = target.Append(base::FilePath::FromUTF8Unsafe(seg));
+  }
+  if (base::DirectoryExists(target))
+    target = target.AppendASCII("index.html");
+  if (!IsPathInside(app_path, target) || !base::PathExists(target) ||
+      base::DirectoryExists(target)) {
     base::DictValue err;
     err.Set("error", "file not found");
     SendJson(server, connection_id, net::HTTP_NOT_FOUND, std::move(err));
     return true;
   }
   std::string bytes;
-  base::ReadFileToString(target, &bytes);
-  SendBytes(server, connection_id, net::HTTP_OK, std::move(bytes),
-            GuessContentType(target).c_str());
+  if (!base::ReadFileToString(target, &bytes)) {
+    base::DictValue err;
+    err.Set("error", "could not read file");
+    SendJson(server, connection_id, net::HTTP_INTERNAL_SERVER_ERROR,
+             std::move(err));
+    return true;
+  }
+  const std::string content_type = GuessContentType(target);
+  // Inject <base href="/run/<id>/"> for HTML entry points lacking a <base> tag
+  // so relative & nested asset paths resolve inside the app directory.
+  if (!app_id.empty() && content_type == "text/html") {
+    const std::string lower = base::ToLowerASCII(bytes);
+    if (lower.find("<base ") == std::string::npos &&
+        lower.find("<base\t") == std::string::npos) {
+      const std::string base_tag =
+          "<base href=\"/run/" + app_id + "/\">";
+      size_t head_pos = lower.find("<head>");
+      if (head_pos != std::string::npos) {
+        bytes.insert(head_pos + 6, base_tag);
+      } else {
+        size_t head_open = lower.find("<head ");
+        if (head_open != std::string::npos) {
+          size_t head_end = lower.find('>', head_open);
+          if (head_end != std::string::npos)
+            bytes.insert(head_end + 1, base_tag);
+        }
+      }
+    }
+  }
+  net::HttpServerResponseInfo resp(net::HTTP_OK);
+  resp.SetBody(std::move(bytes), content_type);
+  resp.AddHeader("Access-Control-Allow-Origin", "*");
+  resp.AddHeader("Cache-Control", "no-store");
+  server->SendResponse(connection_id, resp, TRAFFIC_ANNOTATION_FOR_TESTS);
   return true;
 }
 
@@ -679,24 +724,52 @@ void MarkAppBuilding(const std::string& app_id) {
 }
 
 std::string GuessContentType(const base::FilePath& path) {
-  // FilePath::Extension() is wstring on Windows; normalize to a UTF-8
-  // std::string (extensions are ASCII) for the comparisons below.
   const std::string ext =
       base::ToLowerASCII(base::FilePath(path.Extension()).AsUTF8Unsafe());
   if (ext == ".html" || ext == ".htm")
     return "text/html";
   if (ext == ".css")
     return "text/css";
-  if (ext == ".js")
+  if (ext == ".js" || ext == ".mjs")
     return "application/javascript";
-  if (ext == ".json")
+  if (ext == ".json" || ext == ".map")
     return "application/json";
+  if (ext == ".wasm")
+    return "application/wasm";
   if (ext == ".png")
     return "image/png";
   if (ext == ".jpg" || ext == ".jpeg")
     return "image/jpeg";
+  if (ext == ".gif")
+    return "image/gif";
+  if (ext == ".webp")
+    return "image/webp";
+  if (ext == ".ico")
+    return "image/x-icon";
   if (ext == ".svg")
     return "image/svg+xml";
+  if (ext == ".woff2")
+    return "font/woff2";
+  if (ext == ".woff")
+    return "font/woff";
+  if (ext == ".ttf")
+    return "font/ttf";
+  if (ext == ".otf")
+    return "font/otf";
+  if (ext == ".mp3")
+    return "audio/mpeg";
+  if (ext == ".wav")
+    return "audio/wav";
+  if (ext == ".mp4")
+    return "video/mp4";
+  if (ext == ".webm")
+    return "video/webm";
+  if (ext == ".txt" || ext == ".md")
+    return "text/plain; charset=utf-8";
+  if (ext == ".xml")
+    return "application/xml";
+  if (ext == ".csv")
+    return "text/csv; charset=utf-8";
   return "application/octet-stream";
 }
 
@@ -849,9 +922,10 @@ bool TryHandleAppRunRequest(
     return true;
   }
 
-  EnsureAppRuntime(registry, app);
+  // Apps are served directly in-process via /run/<id>/ (no external python3
+  // http.server child process needed).
   base::FilePath app_path = ResolveAppPath(*app);
-  return ServeAppStaticFile(server, connection_id, app_path, rel);
+  return ServeAppStaticFile(server, connection_id, app_path, rel, app_id);
 }
 
 // Keep the app's chat titled after the app.
@@ -1224,7 +1298,6 @@ bool TryHandleAppsRequest(
   }
 
   if (info.method == "GET" && sub.empty()) {
-    EnsureAppRuntime(registry, app);
     base::DictValue result;
     result.Set("ok", true);
     result.Set("app", AppToJson(*app, gateway_port));
@@ -1278,7 +1351,17 @@ bool TryHandleAppsRequest(
       icon = app_path.AppendASCII("icon.svg");
     if (!base::PathExists(icon)) {
       const std::string* name = app->FindString("name");
-      char letter = name && !name->empty() ? (*name)[0] : 'A';
+      char letter = 'A';
+      if (name) {
+        for (unsigned char ch : *name) {
+          if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9')) {
+            letter = static_cast<char>(
+                (ch >= 'a' && ch <= 'z') ? (ch - 'a' + 'A') : ch);
+            break;
+          }
+        }
+      }
       std::string svg = base::StringPrintf(
           R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#1a73e8"/><text x="50%%" y="54%%" dominant-baseline="middle" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="28" font-weight="600">%c</text></svg>)",
           letter);
@@ -1295,21 +1378,8 @@ bool TryHandleAppsRequest(
 
   if (info.method == "GET" && base::StartsWith(sub, "preview/")) {
     std::string rel = sub.substr(std::string("preview/").size());
-    if (rel.empty())
-      rel = "index.html";
     base::FilePath app_path = ResolveAppPath(*app);
-    base::FilePath target = app_path.AppendASCII(rel);
-    if (!IsPathInside(app_path, target) || !base::PathExists(target)) {
-      base::DictValue err;
-      err.Set("error", "file not found");
-      SendJson(server, connection_id, net::HTTP_NOT_FOUND, std::move(err));
-      return true;
-    }
-    std::string bytes;
-    base::ReadFileToString(target, &bytes);
-    SendBytes(server, connection_id, net::HTTP_OK, std::move(bytes),
-              GuessContentType(target).c_str());
-    return true;
+    return ServeAppStaticFile(server, connection_id, app_path, rel, app_id);
   }
 
   if (info.method == "POST" &&
@@ -1456,6 +1526,8 @@ bool TryHandleAppsRequest(
       conv_id = *cid;
 
     StopAppRuntimeServer(app_id);
+    if (!conv_id.empty())
+      StopConversationRun(conv_id);
     {
       base::AutoLock l(AppBuildsLock());
       g_active_app_builds->erase(app_id);

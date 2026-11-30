@@ -40,6 +40,7 @@ source_set("agent_gateway") {
     "//ui/snapshot",
     "//components/bookmarks/browser",
     "//components/history/core/browser",
+    "//components/search_engines",
     "//components/tab_groups",
     "//components/version_info",
     "//content/public/browser",

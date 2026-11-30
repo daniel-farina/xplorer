@@ -382,18 +382,47 @@ html[data-theme="light"][data-bg-type="stars"] .nt-scrim { background: rgba(255,
 }
 .nt-eyebrow-mark svg { width: 10px; height: 10px; }
 
-.search-brand {
-  display: flex;
+.search-brand.xplor-hero {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  margin-bottom: 26px;
+  gap: 13px;
+  margin-bottom: 24px;
+  user-select: none;
 }
 
-.grok-logo-hero {
-  width: 240px;
-  max-width: min(240px, 72vw);
-  height: auto;
+.xplor-hero-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: var(--button-bg);
+  color: var(--button-text);
+  box-shadow: var(--shadow-md), var(--highlight-inset);
+}
+.xplor-hero-mark svg {
+  width: 24px;
+  height: 24px;
+}
+
+.xplor-hero-wordmark {
+  font-size: 36px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1;
   color: var(--text);
-  filter: drop-shadow(0 2px 12px var(--shadow));
+  text-shadow: 0 2px 14px var(--shadow);
+}
+
+.search-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
 }
 
 /* Segmented Web / Imagine switcher */
@@ -402,13 +431,46 @@ html[data-theme="light"][data-bg-type="stars"] .nt-scrim { background: rgba(255,
   align-items: center;
   gap: 2px;
   padding: 3px;
-  margin-bottom: 14px;
   border-radius: 999px;
   background: var(--glass);
   border: 1px solid var(--glass-border);
   backdrop-filter: saturate(180%) blur(16px);
   -webkit-backdrop-filter: saturate(180%) blur(16px);
   box-shadow: var(--shadow-sm), var(--highlight-inset);
+}
+
+.engine-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px 0 13px;
+  border-radius: 999px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  box-shadow: var(--shadow-sm), var(--highlight-inset);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 520;
+}
+.engine-pill__label {
+  opacity: 0.78;
+}
+.engine-pill select {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: 600 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  cursor: pointer;
+  outline: none;
+  padding-right: 4px;
+}
+.engine-pill select option,
+.engine-pill select optgroup {
+  background: var(--surface-elevated);
+  color: var(--text);
 }
 
 .search-mode {

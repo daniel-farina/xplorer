@@ -20,18 +20,8 @@ index c84f6d4898..a6a703ae33 100644
      ]
  
      if (!is_component_build) {
-diff --git a/chrome/VERSION b/chrome/VERSION
-index 8499449812..0fb5b5be2e 100644
---- a/chrome/VERSION
-+++ b/chrome/VERSION
-@@ -1,4 +1,4 @@
- MAJOR=153
- MINOR=0
- BUILD=8010
--PATCH=53
-+PATCH=814
 diff --git a/chrome/app/app-Info.plist b/chrome/app/app-Info.plist
-index 6fada0a2b1..797c3d634c 100644
+index 6fada0a2b1..8075055b6d 100644
 --- a/chrome/app/app-Info.plist
 +++ b/chrome/app/app-Info.plist
 @@ -5,7 +5,7 @@
@@ -83,15 +73,15 @@ index 6fada0a2b1..797c3d634c 100644
 +	<key>SUScheduledCheckInterval</key>
 +	<integer>86400</integer>
 +	<key>NSScreenCaptureUsageDescription</key>
-+	<string>Xplor needs Screen Recording to capture your screen for Grok — region capture from the menu bar, image search, and page screenshots.</string>
++	<string>Xplor needs Screen Recording to capture your screen for Xplor AI — region capture from the menu bar, image search, and page screenshots.</string>
 +	<key>NSDocumentsFolderUsageDescription</key>
-+	<string>Xplor can open documents you share with Grok.</string>
++	<string>Xplor can open documents you share with Xplor AI.</string>
 +	<key>NSDesktopFolderUsageDescription</key>
-+	<string>Xplor can open files from your Desktop when you share them with Grok.</string>
++	<string>Xplor can open files from your Desktop when you share them with Xplor AI.</string>
 +	<key>NSDownloadsFolderUsageDescription</key>
-+	<string>Xplor can open files from Downloads when you share them with Grok.</string>
++	<string>Xplor can open files from Downloads when you share them with Xplor AI.</string>
 +	<key>NSPhotoLibraryUsageDescription</key>
-+	<string>Xplor can attach photos you choose for Grok vision and chat.</string>
++	<string>Xplor can attach photos you choose for Xplor AI vision and chat.</string>
  </dict>
  </plist>
 diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
@@ -4040,7 +4030,7 @@ index 237b2a8517..d3a6d16188 100644
    <message name="IDS_SETTINGS_DICTATION_SHORTCUT_SUBLABEL" translateable="false" desc="Sublabel for the keyboard shortcut setting in Dictation settings page.">
      Open Dictation with a keyboard shortcut
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
-index 63c989a76d..65a2d4d831 100644
+index 63c989a76d..3a44e2e4c0 100644
 --- a/chrome/app/settings_strings.grdp
 +++ b/chrome/app/settings_strings.grdp
 @@ -41,7 +41,7 @@
@@ -4048,7 +4038,7 @@ index 63c989a76d..65a2d4d831 100644
      <!-- About Page -->
      <message name="IDS_SETTINGS_ABOUT_PAGE_BROWSER_VERSION" desc="The text label describing the version of the browser, example: Version 57.0.2937.0-r123456 (Developer Build) unknown (64-bit). The suffix of the version (eg. '-r123456') exists only in limited cases.)">
 -      Version <ph name="PRODUCT_VERSION">$1<ex>15.0.865.0</ex></ph><ph name="PRODUCT_VERSION_SUFFIX">$2<ex>-r123456</ex></ph>  (<ph name="PRODUCT_CHANNEL">$3<ex>Developer Build</ex></ph>) <ph name="PRODUCT_MODIFIER">$4</ph> <ph name="PRODUCT_VERSION_BITS">$5</ph>
-+      Xplor 0.8.14 · Xplor <ph name="PRODUCT_VERSION">$1<ex>15.0.865.0</ex></ph><ph name="PRODUCT_VERSION_SUFFIX">$2<ex>-r123456</ex></ph>  (<ph name="PRODUCT_CHANNEL">$3<ex>Developer Build</ex></ph>) <ph name="PRODUCT_MODIFIER">$4</ph> <ph name="PRODUCT_VERSION_BITS">$5</ph>
++      Xplor 0.8.17 · Xplor <ph name="PRODUCT_VERSION">$1<ex>15.0.865.0</ex></ph><ph name="PRODUCT_VERSION_SUFFIX">$2<ex>-r123456</ex></ph>  (<ph name="PRODUCT_CHANNEL">$3<ex>Developer Build</ex></ph>) <ph name="PRODUCT_MODIFIER">$4</ph> <ph name="PRODUCT_VERSION_BITS">$5</ph>
      </message>
      <message name="IDS_SETTINGS_ABOUT_PAGE_LEARN_MORE_UPDATE_ERRORS" desc="The accessibility label for a 'Learn more' link next to an error message about how an update has failed.">
        Learn more about fixing update errors
@@ -4093,17 +4083,18 @@ index 35ef542fa8..81d70c1b83 100644
    </message>
  
 diff --git a/chrome/app/theme/chromium/BRANDING b/chrome/app/theme/chromium/BRANDING
-index f8363d5b29..4043b4594e 100644
+index f8363d5b29..62a5054178 100644
 --- a/chrome/app/theme/chromium/BRANDING
 +++ b/chrome/app/theme/chromium/BRANDING
 @@ -1,10 +1,10 @@
 -COMPANY_FULLNAME=The Chromium Authors
-+COMPANY_FULLNAME=Xplorer
- COMPANY_SHORTNAME=The Chromium Authors
+-COMPANY_SHORTNAME=The Chromium Authors
 -PRODUCT_FULLNAME=Chromium
 -PRODUCT_SHORTNAME=Chromium
 -PRODUCT_INSTALLER_FULLNAME=Chromium Installer
 -PRODUCT_INSTALLER_SHORTNAME=Chromium Installer
++COMPANY_FULLNAME=Xplorer
++COMPANY_SHORTNAME=Xplor
 +PRODUCT_FULLNAME=Xplorer
 +PRODUCT_SHORTNAME=Xplorer
 +PRODUCT_INSTALLER_FULLNAME=Xplorer Installer
@@ -4305,7 +4296,7 @@ index b9ac4e634f..7c6bafbb9d 100644
            $i18n{learnMore}
          </a>
 diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html b/chrome/browser/resources/settings/settings_menu/settings_menu.html
-index efde1c73df..8e3779b42d 100644
+index efde1c73df..ad05456997 100644
 --- a/chrome/browser/resources/settings/settings_menu/settings_menu.html
 +++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html
 @@ -162,6 +162,15 @@
@@ -4315,7 +4306,7 @@ index efde1c73df..8e3779b42d 100644
 +        <a role="menuitem" id="xplorer-settings-link" class="cr-nav-menu-item"
 +            href="http://127.0.0.1:9334/settings" target="_blank"
 +            on-click="onLinkClick_"
-+            title="Bookmarks, models, and Grok defaults">
++            title="Search engine, AI providers, bookmarks, and Xplor defaults">
 +          <cr-icon icon="settings:settings"></cr-icon>
 +          <span>Xplor settings</span>
 +          <div class="cr-icon icon-external"></div>
@@ -7638,7 +7629,7 @@ index ec09e6aae6..b5767c9d86 100644
      toolbar_webview_->SetForwardVisible(visible);
    } else {
 diff --git a/chrome/browser/ui/webui/help/version_updater_mac.mm b/chrome/browser/ui/webui/help/version_updater_mac.mm
-index 57648956fa..ecd55f3eb9 100644
+index 57648956fa..431e992722 100644
 --- a/chrome/browser/ui/webui/help/version_updater_mac.mm
 +++ b/chrome/browser/ui/webui/help/version_updater_mac.mm
 @@ -24,6 +24,9 @@
@@ -7660,7 +7651,7 @@ index 57648956fa..ecd55f3eb9 100644
                    const updater::UpdateService::UpdateState& update_state) {
    VersionUpdater::Status status = VersionUpdater::Status::CHECKING;
    int progress = 0;
-@@ -120,11 +123,57 @@ class VersionUpdaterMac : public VersionUpdater {
+@@ -120,11 +123,58 @@ class VersionUpdaterMac : public VersionUpdater {
    // VersionUpdater implementation.
    void CheckForUpdate(StatusCallback status_callback,
                        PromoteCallback promote_callback) override {
@@ -7720,6 +7711,7 @@ index 57648956fa..ecd55f3eb9 100644
 +                                        message));
 +        }];
 +    [task resume];
++    [session finishTasksAndInvalidate];
    }
    void PromoteUpdater() override { updater::SetUpSystemUpdater(); }
  };
@@ -7791,15 +7783,16 @@ index a6d969df56..57390ad0b0 100644
                             0x6DB4,
                             0x4D6B,
 diff --git a/chrome/installer/mini_installer/chrome.release b/chrome/installer/mini_installer/chrome.release
-index 173c859014..5cbaf1275c 100644
+index 173c859014..afc4c14beb 100644
 --- a/chrome/installer/mini_installer/chrome.release
 +++ b/chrome/installer/mini_installer/chrome.release
-@@ -8,6 +8,8 @@
+@@ -8,6 +8,9 @@
  #
  chrome.exe: %(ChromeDir)s\
  chrome_proxy.exe: %(ChromeDir)s\
-+# XPLORER: companion UI in the version dir (gateway UiDir/DIR_MODULE).
++# XPLORER: companion UI & MCP bridge in the version dir (DIR_MODULE).
 +companion\ui\*.*: %(VersionDir)s\companion\ui\
++sdk\xplorer_mcp.py: %(VersionDir)s\sdk\
  #
  # Chrome version dir assembly manifest.
  # The name of this file must match the name of the version dir, so we cannot
@@ -8451,23 +8444,23 @@ index 9e9fc98a73..b13d306fb6 100644
    <!-- Same as IDS_ACC_OMNIBOX_PEDAL_SET_CHROME_AS_DEFAULT_BROWSER, but with iOS-specific terminology. -->
    <message name="IDS_IOS_ACC_OMNIBOX_PEDAL_SET_CHROME_AS_DEFAULT_BROWSER" desc="Announcement when pedal action button is focused, SET_CHROME_AS_DEFAULT_BROWSER">
 diff --git a/components/omnibox_strings.grdp b/components/omnibox_strings.grdp
-index f0afe8e960..9522ff46f0 100644
+index f0afe8e960..8b390b0ef4 100644
 --- a/components/omnibox_strings.grdp
 +++ b/components/omnibox_strings.grdp
-@@ -22,29 +22,29 @@
+@@ -22,34 +22,34 @@
    </message>
  
    <message name="IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL" desc="Label text for the action match that opens lens.">
 -    Ask Google about this page
-+    Ask Grok about this page
++    Ask Xplor about this page
    </message>
    <message name="IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL_ALT" desc="Alternative label text for the action match that opens lens.">
 -    Ask Google Lens about this page
-+    Ask Grok about this page
++    Ask Xplor about this page
    </message>
    <message name="IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL_ALT2" desc="Second alternative label text for the action match that opens lens.">
 -    Ask Google Search about this page
-+    Ask Grok about this page
++    Ask Xplor about this page
    </message>
    <message name="IDS_OMNIBOX_TOOLBELT_LABEL" desc="The label shown before actions in the omnibox toolbelt.">
      Search shortcuts
@@ -8475,11 +8468,11 @@ index f0afe8e960..9522ff46f0 100644
  
    <message name="IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_HINT" desc="The button text contents to suggest an omnibox action that opens lens">
 -    Ask Google about this page
-+    Ask Grok about this page
++    Ask Xplor about this page
    </message>
    <message name="IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_SUGGESTION_CONTENTS" desc="The button hover tooltip text to describe omnibox action that opens lens">
 -    Ask Google about this page
-+    Ask Grok about this page
++    Ask Xplor about this page
    </message>
    <message name="IDS_ACC_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_SUFFIX" desc="Suffix for spoken suggestion description with omnibox action button, to explain keystroke used to open lens.">
 -    <ph name="CONTEXTUAL_SEARCH_OPEN_LENS_FOCUSED_FRIENDLY_MATCH_TEXT">$1<ex>The Chromium Projects http://www.chromium.org bookmark</ex></ph>, press Enter to ask Google about this page
@@ -8487,10 +8480,16 @@ index f0afe8e960..9522ff46f0 100644
    </message>
    <message name="IDS_ACC_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION" desc="Announcement when lens action button is focused">
 -    Ask Google about this page button, activate to ask Google about this page
-+    Ask Grok about this page button, activate to ask Grok about this page
++    Ask Xplor about this page button, activate to ask Xplor about this page
    </message>
  
    <!-- AI Mode Entrypoint Strings -->
+   <message name="IDS_AI_MODE_ENTRYPOINT_LABEL" desc="The label of the omnibox AI mode entrypoint" formatter_data="android_java">
+-    AI Mode
++    Xplor AI
+   </message>
+   <message name="IDS_AI_MODE_ENTRYPOINT_TOOLTIP_1P" desc="Tooltip text shown on hover for the 1P omnibox AI Mode entrypoint.">
+     Ask <ph name="AI_ENGINE_NAME">$1<ex>AI Mode</ex></ph> in <ph name="SEARCH_ENGINE_NAME">$2<ex>Google</ex></ph> Search
 @@ -429,7 +429,7 @@
         These are parameterized on the text being completed into the omnibox.
    -->

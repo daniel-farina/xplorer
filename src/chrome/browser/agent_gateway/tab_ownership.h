@@ -7,6 +7,7 @@
 #include <string>
 
 #include "base/supports_user_data.h"
+#include "base/time/time.h"
 
 namespace content {
 class WebContents;
@@ -56,6 +57,9 @@ class TabOwnership : public base::SupportsUserData::Data {
   // member of the native "Bookmarks" tab group; used for grouping + the
   // sidebar's active-row highlight.
   int64_t bookmark_node_id = 0;
+
+  // Last time the user focused this tab (used for Arc-style Auto-Archive).
+  base::Time last_active_at = base::Time::Now();
 
   // Per-tab activity counters — what the in-tab HUD shows, so each tab
   // reflects only the agent controlling it (not a global blend).

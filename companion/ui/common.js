@@ -572,19 +572,28 @@ function openProviderSettings() {
   }).catch(() => {});
 }
 
-/** Follow macOS / system light-dark via prefers-color-scheme. */
-function applySystemTheme() {
-  const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+let currentBrowserColorScheme = 'system';
+
+/** Apply effective light/dark theme honoring Chromium's explicit Light/Dark setting. */
+function applySystemTheme(overrideScheme) {
+  if (overrideScheme === 'light' || overrideScheme === 'dark' || overrideScheme === 'system') {
+    currentBrowserColorScheme = overrideScheme;
+  }
+  const dark = currentBrowserColorScheme === 'dark'
+    || (currentBrowserColorScheme === 'system'
+        && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const next = dark ? 'dark' : 'light';
+  const prev = document.documentElement.getAttribute('data-theme');
+  document.documentElement.setAttribute('data-theme', next);
+  if (prev && prev !== next) {
+    window.dispatchEvent(new CustomEvent('xplorer-theme-change', { detail: { theme: next } }));
+  }
 }
 
 // The browser theme color (sidebar menu > Panel Color) reaches Xplor's own
 // pages too, the way Chrome's side panels and new-tab page follow the theme.
 // /api/theme returns Chrome's computed palette only while a color theme is on.
 const THEME_VARS = {
-  // Page = the toolbar tone, so the panel continues the sidebar and top bar.
-  // Bubbles, cards and hover fills use distinct tones so user vs assistant
-  // messages stay visually separated even under a browser color theme.
   '--bg': 'toolbar',
   '--surface': 'surface',
   '--surface-elevated': 'frame',
@@ -604,12 +613,15 @@ const THEME_VARS = {
 };
 let lastPaletteKey = null;
 async function applyBrowserPalette() {
-  let palette = null;
+  let data = null;
   try {
     const r = await fetch('/api/theme', { cache: 'no-store' });
-    if (r.ok) palette = (await r.json()).palette || null;
+    if (r.ok) data = await r.json();
   } catch { /* keep the current look */ return; }
-  const key = palette ? JSON.stringify(palette) : '';
+  if (!data) return;
+  if (data.color_scheme) applySystemTheme(data.color_scheme);
+  const palette = data.palette || null;
+  const key = JSON.stringify({ s: data.color_scheme || 'system', p: palette });
   if (key === lastPaletteKey) return;
   lastPaletteKey = key;
   const root = document.documentElement.style;
@@ -626,12 +638,18 @@ function startThemeWatcher() {
   if (window.__grokThemeMqBound) return;
   window.__grokThemeMqBound = true;
   window.addEventListener('focus', applyBrowserPalette);
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'xplorer_theme_sync') {
+      lastPaletteKey = null;
+      applyBrowserPalette();
+    }
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') applyBrowserPalette();
   });
   setInterval(() => {
     if (document.visibilityState === 'visible') applyBrowserPalette();
-  }, 2500);
+  }, 10000);
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
   const onChange = () => { applySystemTheme(); lastPaletteKey = null; applyBrowserPalette(); };
   if (mq.addEventListener) mq.addEventListener('change', onChange);
@@ -1048,12 +1066,12 @@ function showGrokInstallSplash() {
     overlay.innerHTML = `
       <div class="grok-splash" role="dialog" aria-modal="true" aria-labelledby="grok-splash-title">
         <div class="grok-splash__icon">✦</div>
-        <h2 id="grok-splash-title">Sign in to Grok</h2>
-        <p>Use your Grok account. A browser tab opens for sign-in, then you come back here.</p>
+        <h2 id="grok-splash-title">Connect an AI Provider</h2>
+        <p>Sign in with Grok, or pick a local AI CLI (Claude Code, Antigravity, Codex, Gemini CLI) in Xplor Settings.</p>
         <div class="grok-splash__row">
-          <button type="button" class="grok-splash__btn primary" data-grok-login>Sign in</button>
+          <button type="button" class="grok-splash__btn primary" data-grok-login>Sign in to Grok</button>
+          <button type="button" class="grok-splash__btn ghost" data-open-providers>Local AI CLIs</button>
           <button type="button" class="grok-splash__btn ghost" data-grok-recheck>Recheck</button>
-          <a class="grok-splash__btn ghost" href="https://grok.com/" target="_blank" rel="noopener">Get Grok</a>
           <button type="button" class="grok-splash__btn ghost" data-grok-dismiss>Not now</button>
         </div>
         <div class="grok-splash__status" data-grok-status></div>
@@ -1061,6 +1079,13 @@ function showGrokInstallSplash() {
       </div>`;
     document.body.appendChild(overlay);
     overlay.querySelector('[data-grok-dismiss]').onclick = () => overlay.classList.add('hidden');
+    const provBtn = overlay.querySelector('[data-open-providers]');
+    if (provBtn) {
+      provBtn.onclick = () => {
+        overlay.classList.add('hidden');
+        openProviderSettings();
+      };
+    }
     const runRecheck = async () => {
       const statusEl = overlay.querySelector('[data-grok-status]');
       const btn = overlay.querySelector('[data-grok-recheck]');
@@ -1130,9 +1155,19 @@ function showGrokInstallSplash() {
   return overlay;
 }
 
-// Gate app-building actions: resolves true if grok is installed; otherwise
-// shows the install splash and resolves false.
-async function ensureGrokReady() {
+// Gate app-building actions: resolves true if the selected (or default) model
+// is a ready local AI CLI provider OR if the grok CLI is installed.
+async function ensureGrokReady(explicitModel) {
+  let effectiveModel = explicitModel || '';
+  if (!effectiveModel) {
+    try {
+      const st = await fetch('/api/status', { cache: 'no-store' }).then((r) => r.ok ? r.json() : null);
+      if (st && st.model) effectiveModel = st.model;
+    } catch {}
+  }
+  if (typeof isLocalCliModel === 'function' && isLocalCliModel(effectiveModel)) {
+    return true;
+  }
   const status = await fetchGrokStatus();
   if (status.installed) return true;
   showGrokInstallSplash();
@@ -1230,24 +1265,32 @@ async function applyUpdate(el, s) {
     return showUpdateError(el, s);
   }
 
+  let idleTries = 0;
   const tick = async () => {
+    if (!document.body.contains(el)) return;
     const next = await fetchUpdateStatus();
-    if (!next) { setTimeout(tick, 1500); return; }  // transient fetch error: retry
+    if (!next) {
+      if (++idleTries > 40) return showUpdateError(el, s);
+      setTimeout(tick, 1500);
+      return;
+    }
     const state = next.state;
     if (state === 'downloading') {
+      idleTries = 0;
       const pct = Number(next.progress) || 0;
       msg.textContent = `Downloading… ${pct}%`;
       setTimeout(tick, 1500);
       return;
     }
     if (state === 'installing') {
+      idleTries = 0;
       msg.textContent = 'Installing…';
       setTimeout(tick, 1500);
       return;
     }
     if (state === 'needs_restart') return showUpdateReady(el, next);
     if (state === 'error') return showUpdateError(el, next);
-    // idle / checking / available: keep polling until a terminal state.
+    if (++idleTries > 40) return showUpdateError(el, s);
     setTimeout(tick, 1500);
   };
   setTimeout(tick, 1500);

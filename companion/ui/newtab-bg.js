@@ -364,6 +364,12 @@
     else if (act === 'gradPreset') { cfg.type = 'gradient'; cfg.grad = Object.assign({}, GRAD_PRESETS[+el.dataset.i]); save(mode); renderChips(mode); renderCtl(mode); }
     else if (act === 'imgPreset') { cfg.type = 'image'; cfg.image = 'preset'; save(mode); renderChips(mode); renderCtl(mode); }
   });
+  var saveTimers = {};
+  function saveDebounced(mode) {
+    applyBackground();
+    clearTimeout(saveTimers[mode]);
+    saveTimers[mode] = setTimeout(function () { save(mode); }, 200);
+  }
   panel.addEventListener('input', function (e) {
     var el = e.target.closest('[data-act]'), card = e.target.closest('.nt-mode');
     if (!el || !card) return;
@@ -371,10 +377,10 @@
     if (act === 'color') {
       cfg.type = 'solid'; cfg.color = el.value;
       var v = ctlEl(mode).querySelector('[data-val="color"]'); if (v) v.textContent = el.value;
-      renderChips(mode); save(mode);
-    } else if (act === 'gradA') { cfg.type = 'gradient'; cfg.grad.a = el.value; renderChips(mode); save(mode); }
-    else if (act === 'gradB') { cfg.type = 'gradient'; cfg.grad.b = el.value; renderChips(mode); save(mode); }
-    else if (act === 'gradAngle') { cfg.type = 'gradient'; cfg.grad.angle = +el.value; renderChips(mode); save(mode); }
+      renderChips(mode); saveDebounced(mode);
+    } else if (act === 'gradA') { cfg.type = 'gradient'; cfg.grad.a = el.value; renderChips(mode); saveDebounced(mode); }
+    else if (act === 'gradB') { cfg.type = 'gradient'; cfg.grad.b = el.value; renderChips(mode); saveDebounced(mode); }
+    else if (act === 'gradAngle') { cfg.type = 'gradient'; cfg.grad.angle = +el.value; renderChips(mode); saveDebounced(mode); }
   });
   panel.addEventListener('change', function (e) {
     var input = e.target;
@@ -409,13 +415,13 @@
   });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closePanel(); });
 
-  // ---- React to OS theme changes ----
+  // ---- React to OS & browser Light/Dark theme changes ----
+  window.addEventListener('xplorer-theme-change', function () {
+    applyBackground();
+  });
   if (window.matchMedia) {
     var mq = matchMedia('(prefers-color-scheme: dark)');
-    var onChange = function (e) {
-      document.documentElement.setAttribute('data-theme', e.matches ? 'dark' : 'light');
-      applyBackground();
-    };
+    var onChange = function () { applyBackground(); };
     if (mq.addEventListener) mq.addEventListener('change', onChange);
     else if (mq.addListener) mq.addListener(onChange);
   }

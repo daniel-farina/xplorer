@@ -36,8 +36,10 @@ namespace {
 constexpr int kMaxInjectAttempts = 40;
 
 int GatewayPort() {
-  if (auto* gw = agent_gateway::AgentGateway::GetInstance())
+  if (auto* gw = agent_gateway::AgentGateway::GetInstance();
+      gw && gw->port() > 0) {
     return gw->port();
+  }
   return kCompanionPort;
 }
 
@@ -115,15 +117,19 @@ std::string BuildFabInjectScript() {
   if(!document.documentElement)return;
   var GW=%s;
   var WRAP_ID='xplorer-grok-wrap',FAB_ID='xplorer-grok-fab',MENU_ID='xplorer-grok-menu',STYLE_ID='xplorer-grok-fab-style';
-  var GROK_PATH='M12.745 20.54l10.97-8.19c.539-.4 1.307-.244 1.564.38 1.349 3.288.746 7.241-1.938 9.955-2.683 2.714-6.417 3.31-9.83 1.954l-3.728 1.745c5.347 3.697 11.84 2.782 15.898-1.324 3.219-3.255 4.216-7.692 3.284-11.693l.008.009c-1.351-5.878.332-8.227 3.782-13.031L33 0l-4.54 4.59v-.014L12.743 20.544m-2.263 1.987c-3.837-3.707-3.175-9.446.1-12.755 2.42-2.449 6.388-3.448 9.852-1.979l3.72-1.737c-.67-.49-1.53-1.017-2.515-1.387-4.455-1.854-9.789-.931-13.41 2.728-3.483 3.523-4.579 8.94-2.697 13.561 1.405 3.454-.899 5.898-3.22 8.364C1.49 30.2.666 31.074 0 32l10.478-9.466';
+  if(window.__xplorerFabMounted&&document.getElementById(WRAP_ID)&&!getGrokWebPendingId())return;
   function clearNode(node){while(node&&node.firstChild)node.removeChild(node.firstChild);}
-  function createGrokIcon(){
+  function createXplorIcon(){
     var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
-    svg.setAttribute('viewBox','0 0 33 32');
+    svg.setAttribute('viewBox','0 0 32 32');
+    svg.setAttribute('fill','none');
+    svg.setAttribute('stroke','currentColor');
+    svg.setAttribute('stroke-width','3.6');
+    svg.setAttribute('stroke-linecap','round');
     svg.setAttribute('aria-hidden','true');
     svg.setAttribute('class','xfab-grok-icon');
     var path=document.createElementNS('http://www.w3.org/2000/svg','path');
-    path.setAttribute('d',GROK_PATH);
+    path.setAttribute('d','M9 9 L23 23 M23 9 L9 23');
     svg.appendChild(path);
     return svg;
   }
@@ -210,22 +216,22 @@ std::string BuildFabInjectScript() {
       appendMenuItem(menu,'exportapp','download','Export app');
       appendSep(menu);
     }
-    appendMenuItem(menu,'analyze','sparkle','Analyze with Grok');
+    appendMenuItem(menu,'analyze','sparkle','Analyze with Xplor AI');
     appendMenuItem(menu,'summarize','summary','Summarize this','\u203a');
     appendMenuItem(menu,'factcheck','check','Is this true?');
     appendMenuItem(menu,'explain','explain','Explain this');
     appendSep(menu);
     appendMenuItem(menu,'buildapp','build','Build app from page');
-    appendMenuItem(menu,'open','external','Open in Grok');
+    appendMenuItem(menu,'open','external','Open in Grok Web');
     appendMenuItem(menu,'settings','settings','Xplor settings');
   }
   function buildFabButton(fab){
     if(fab.querySelector('.xfab-grok-icon'))return;
     clearNode(fab);
-    fab.appendChild(createGrokIcon());
+    fab.appendChild(createXplorIcon());
     var label=document.createElement('span');
     label.className='xfab-label';
-    label.textContent='Grok';
+    label.textContent='Xplor';
     fab.appendChild(label);
   }
   var css='#xplorer-grok-wrap{position:fixed;bottom:20px;right:20px;z-index:2147483646;display:flex;flex-direction:column;align-items:flex-end;gap:0;font:13.5px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;-webkit-font-smoothing:antialiased}'
@@ -246,7 +252,7 @@ std::string BuildFabInjectScript() {
     +'#xplorer-grok-fab{display:inline-flex;align-items:center;gap:0;border:1px solid rgba(14,16,21,.14);border-radius:999px;background:rgba(255,255,255,.86);-webkit-backdrop-filter:saturate(180%%) blur(18px);backdrop-filter:saturate(180%%) blur(18px);color:#0e1015;padding:8px;opacity:.82;font:600 13px/1 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;cursor:pointer;box-shadow:0 4px 16px rgba(14,16,21,.14),inset 0 1px 0 rgba(255,255,255,.85);transition:transform .15s,box-shadow .15s,background .15s,border-color .15s,opacity .15s,padding .16s,gap .16s}'
     +'#xplorer-grok-wrap:hover #xplorer-grok-fab,#xplorer-grok-fab:focus-visible{opacity:1;gap:7px;padding:8px 13px 8px 10px;background:rgba(255,255,255,.96);border-color:rgba(14,16,21,.22);transform:translateY(-1px);box-shadow:0 8px 24px rgba(14,16,21,.18),inset 0 1px 0 rgba(255,255,255,.9)}'
     +'#xplorer-grok-fab:disabled{opacity:.65;cursor:wait;transform:none}'
-    +'.xfab-grok-icon{width:15px;height:15px;fill:currentColor;display:block;flex-shrink:0}'
+    +'.xfab-grok-icon{width:15px;height:15px;display:block;flex-shrink:0}'
     +'.xfab-label{max-width:0;overflow:hidden;white-space:nowrap;transition:max-width .16s ease}'
     +'#xplorer-grok-wrap:hover .xfab-label,#xplorer-grok-fab:focus-visible .xfab-label{max-width:48px}'
     +'@media (prefers-color-scheme:dark){'
@@ -260,6 +266,26 @@ std::string BuildFabInjectScript() {
     +'.xfab-menu-item:hover .xfab-menu-icon{color:#38bdf8}'
     +'.xfab-menu-chevron{color:#686975}'
     +'.xfab-menu-grok-mark{color:#f4f4f6}'
+    +'}'
+    +'#xplorer-peek-backdrop{position:fixed;inset:0;z-index:2147483647;background:rgba(10,12,18,.52);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:24px;animation:xpeekFade .15s ease}'
+    +'@keyframes xpeekFade{from{opacity:0}to{opacity:1}}'
+    +'#xplorer-peek-card{width:min(1040px,88vw);height:min(760px,84vh);display:flex;flex-direction:column;border-radius:18px;overflow:hidden;background:#ffffff;border:1px solid rgba(14,16,21,.16);box-shadow:0 28px 72px rgba(0,0,0,.38);font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}'
+    +'#xplorer-peek-bar{display:flex;align-items:center;gap:8px;padding:10px 14px;background:rgba(246,247,250,.95);border-bottom:1px solid rgba(14,16,21,.08);color:#0e1015}'
+    +'#xplorer-peek-host{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:13px}'
+    +'.xpeek-btn{border:1px solid rgba(14,16,21,.12);background:rgba(255,255,255,.9);color:#0e1015;border-radius:8px;padding:5px 10px;font:500 12px/1.2 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;cursor:pointer;transition:background .12s}'
+    +'.xpeek-btn:hover{background:rgba(14,16,21,.06)}'
+    +'.xpeek-btn-primary{background:#0e1015;color:#ffffff;border-color:#0e1015}'
+    +'.xpeek-btn-primary:hover{background:#232630}'
+    +'#xplorer-peek-frame-wrap{position:relative;flex:1;background:#ffffff}'
+    +'#xplorer-peek-frame{width:100%%;height:100%%;border:0;display:block;background:#ffffff}'
+    +'#xplorer-peek-hint{position:absolute;bottom:10px;right:12px;font-size:11.5px;padding:5px 9px;border-radius:8px;background:rgba(14,16,21,.72);color:#fff;pointer-events:none;opacity:.82}'
+    +'@media (prefers-color-scheme:dark){'
+    +'#xplorer-peek-card{background:#121318;border-color:rgba(255,255,255,.14)}'
+    +'#xplorer-peek-bar{background:rgba(22,23,30,.96);border-color:rgba(255,255,255,.1);color:#f4f4f6}'
+    +'.xpeek-btn{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.14);color:#f4f4f6}'
+    +'.xpeek-btn:hover{background:rgba(255,255,255,.16)}'
+    +'.xpeek-btn-primary{background:#f4f4f6;color:#0e1015;border-color:#f4f4f6}'
+    +'.xpeek-btn-primary:hover{background:#ffffff}'
     +'}';
   var state=window.__xplorerGrokFabState||(window.__xplorerGrokFabState={busy:false,pageData:null});
   function xlog(){
@@ -337,18 +363,18 @@ std::string BuildFabInjectScript() {
     }else if(fab.parentNode!==wrap){
       wrap.appendChild(fab);
     }
-    if(menu.dataset.version!=='15'){
-      menu.dataset.version='15';
+    if(menu.dataset.version!=='16'){
+      menu.dataset.version='16';
       buildMenu(menu);
       fab.dataset.wired='';
     }
-    fab.title='Grok this page';
-    fab.setAttribute('aria-label','Grok this page');
+    fab.title='Ask Xplor about this page';
+    fab.setAttribute('aria-label','Ask Xplor about this page');
     buildFabButton(fab);
     var oldPanel=document.getElementById('xplorer-grok-panel');
     if(oldPanel)oldPanel.remove();
-    if(fab.dataset.wired==='15')return;
-    fab.dataset.wired='15';
+    if(fab.dataset.wired==='16')return;
+    fab.dataset.wired='16';
     function setBusy(on){
       state.busy=on;
       fab.disabled=on;
@@ -446,17 +472,14 @@ std::string BuildFabInjectScript() {
           alert('Not viewing an Xplor app.');
           return;
         }
-        var prompt=window.prompt('What should Grok change in this app?','');
+        var prompt=window.prompt('What should Xplor change in this app?','');
         if(!prompt||!prompt.trim())return;
         setBusy(true);
         fetch(GW+'/api/apps').then(function(r){return r.json();}).then(function(d){
           if(d.error)throw new Error(d.error);
           var app=resolveAppFromContext(ctx,d.apps||[]);
           if(!app)throw new Error('App not found');
-          sessionStorage.setItem('xplorer_app_build',JSON.stringify({
-            id:app.id,prompt:prompt.trim()
-          }));
-          window.open(GW+'/app?id='+encodeURIComponent(app.id)+'&autobuild=1','_blank');
+          window.open(GW+'/app?id='+encodeURIComponent(app.id)+'&prompt='+encodeURIComponent(prompt.trim()),'_blank');
         }).catch(function(e){
           alert('Modify failed: '+(e.message||e));
         }).finally(function(){setBusy(false);});
@@ -535,29 +558,12 @@ std::string BuildFabInjectScript() {
         return;
       }
       if(action==='buildapp'){
-        if(!state.pageData.text){
-          alert('No readable text on this page.');
-          return;
-        }
-        setBusy(true);
-        var title=(state.pageData.title||'Page app').slice(0,40);
-        var prompt='Build a small interactive web app inspired by this page. Page: '+
-          state.pageData.title+'\nURL: '+state.pageData.url+'\n\nContent:\n'+
-          state.pageData.text.slice(0,12000);
-        fetch(GW+'/api/apps',{
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({prompt:prompt,name:title})
-        }).then(function(r){return r.json();}).then(function(d){
-          if(d.error)throw new Error(d.error);
-          if(!d.app||!d.app.id)throw new Error('missing app id');
-          sessionStorage.setItem('xplorer_app_build',JSON.stringify({
-            id:d.app.id,prompt:prompt
-          }));
-          window.open(GW+'/app?id='+encodeURIComponent(d.app.id)+'&autobuild=1','_blank');
-        }).catch(function(e){
-          alert('Build app failed: '+(e.message||e));
-        }).finally(function(){setBusy(false);});
+        var title=(state.pageData.title||'Page app').slice(0,60);
+        var url=state.pageData.url||location.href||'';
+        var snippet=(state.pageData.text||'').slice(0,1200);
+        var qs='from_url='+encodeURIComponent(url)+'&from_title='+encodeURIComponent(title);
+        if(snippet)qs+='&from_text='+encodeURIComponent(snippet);
+        window.open(GW+'/apps/new?'+qs,'_blank');
         return;
       }
       if(!state.pageData.text){
@@ -805,6 +811,7 @@ std::string BuildFabInjectScript() {
     return !wrap||wrap.parentNode!==document.documentElement;
   }
   ensureFab();
+  window.__xplorerFabMounted=true;
   tryConsumeGrokWebPending();
   if((location.hostname||'').indexOf('grok.com')>=0&&!window.__xplorerGrokConsumeWatch){
     window.__xplorerGrokConsumeWatch=true;
@@ -821,14 +828,96 @@ std::string BuildFabInjectScript() {
       tryConsumeGrokWebPending();
     },2500);
   }
-  if(!window.__xplorerGrokFabWatch){
+  if(!window.__xplorerGrokFabWatch&&!isGrokWebPage()){
     window.__xplorerGrokFabWatch=true;
     new MutationObserver(function(){
       if(fabNeedsMount()) ensureFab();
-    }).observe(document.documentElement,{childList:true,subtree:true});
-    setInterval(function(){
-      if(fabNeedsMount()) ensureFab();
-    },1500);
+    }).observe(document.documentElement,{childList:true});
+  }
+  if(!window.__xplorerPeekWired){
+    window.__xplorerPeekWired=true;
+    function closePeek(){
+      var el=document.getElementById('xplorer-peek-backdrop');
+      if(el)el.remove();
+    }
+    function openPeek(href){
+      closePeek();
+      var parsed;
+      try{parsed=new URL(href,location.href);}catch(e){return;}
+      if(parsed.protocol!=='http:'&&parsed.protocol!=='https:')return;
+      var bd=document.createElement('div');
+      bd.id='xplorer-peek-backdrop';
+      bd.setAttribute('role','dialog');
+      bd.setAttribute('aria-modal','true');
+      var card=document.createElement('div');
+      card.id='xplorer-peek-card';
+      var bar=document.createElement('div');
+      bar.id='xplorer-peek-bar';
+      var host=document.createElement('span');
+      host.id='xplorer-peek-host';
+      host.textContent=parsed.hostname+parsed.pathname;
+      host.title=parsed.href;
+      var openBtn=document.createElement('button');
+      openBtn.type='button';
+      openBtn.className='xpeek-btn xpeek-btn-primary';
+      openBtn.textContent='Open in Tab';
+      openBtn.onclick=function(){window.open(parsed.href,'_blank','noopener');closePeek();};
+      var copyBtn=document.createElement('button');
+      copyBtn.type='button';
+      copyBtn.className='xpeek-btn';
+      copyBtn.textContent='Copy Link';
+      copyBtn.onclick=function(){
+        if(navigator.clipboard&&navigator.clipboard.writeText){
+          navigator.clipboard.writeText(parsed.href).then(function(){copyBtn.textContent='Copied';});
+        }
+      };
+      var closeBtn=document.createElement('button');
+      closeBtn.type='button';
+      closeBtn.className='xpeek-btn';
+      closeBtn.textContent='Close';
+      closeBtn.onclick=closePeek;
+      bar.appendChild(host);
+      bar.appendChild(copyBtn);
+      bar.appendChild(openBtn);
+      bar.appendChild(closeBtn);
+      var fwrap=document.createElement('div');
+      fwrap.id='xplorer-peek-frame-wrap';
+      var iframe=document.createElement('iframe');
+      iframe.id='xplorer-peek-frame';
+      iframe.src=parsed.href;
+      iframe.setAttribute('referrerpolicy','no-referrer-when-downgrade');
+      var hint=document.createElement('div');
+      hint.id='xplorer-peek-hint';
+      hint.textContent='Peek \u00b7 Esc to close (if blank, click Open in Tab)';
+      fwrap.appendChild(iframe);
+      fwrap.appendChild(hint);
+      card.appendChild(bar);
+      card.appendChild(fwrap);
+      bd.appendChild(card);
+      bd.addEventListener('click',function(ev){if(ev.target===bd)closePeek();});
+      document.documentElement.appendChild(bd);
+    }
+    document.addEventListener('click',function(e){
+      if(!e.shiftKey||e.metaKey||e.ctrlKey||e.altKey||e.button!==0)return;
+      var t=e.target;
+      if(!t||!t.closest)return;
+      if(t.closest('#xplorer-peek-backdrop,#xplorer-grok-wrap,input,textarea,[contenteditable="true"]'))return;
+      var a=t.closest('a[href]');
+      if(!a)return;
+      var href=a.getAttribute('href')||'';
+      if(!href||href[0]==='#'||href.indexOf('javascript:')===0)return;
+      var resolved;
+      try{resolved=new URL(href,location.href);}catch(err){return;}
+      if(resolved.protocol!=='http:'&&resolved.protocol!=='https:')return;
+      e.preventDefault();
+      e.stopPropagation();
+      openPeek(resolved.href);
+    },true);
+    document.addEventListener('keydown',function(e){
+      if(e.key==='Escape'&&document.getElementById('xplorer-peek-backdrop')){
+        closePeek();
+      }
+    },true);
   }
 })();)",
       gw_json.c_str());
@@ -892,19 +981,20 @@ class GrokFabInjector : public content::WebContentsObserver,
         content::WebContentsUserData<GrokFabInjector>(*contents) {
     RedirectLegacyNewTabIfNeeded(contents);
     ScheduleInject();
-    ScheduleStartupBurst();
   }
 
   bool ShouldInject(content::WebContents* contents) const {
     if (!contents)
       return false;
-    if (IsGrokWebHost(contents->GetLastCommittedURL()) ||
-        IsGrokWebHost(contents->GetVisibleURL())) {
-      return true;
+    const GURL committed = contents->GetLastCommittedURL();
+    const GURL visible = contents->GetVisibleURL();
+    if (IsGrokWebHost(committed) || IsGrokWebHost(visible)) {
+      return !ExtractGrokWebPendingId(committed).empty() ||
+             !ExtractGrokWebPendingId(visible).empty();
     }
-    if (IsFabHost(contents->GetLastCommittedURL()))
+    if (IsFabHost(committed))
       return true;
-    return IsFabHost(contents->GetVisibleURL());
+    return IsFabHost(visible);
   }
 
   void ScheduleInject() {
@@ -914,18 +1004,6 @@ class GrokFabInjector : public content::WebContentsObserver,
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&GrokFabInjector::MaybeInject,
                                   weak_factory_.GetWeakPtr()));
-  }
-
-  void ScheduleStartupBurst() {
-    static constexpr int kBurstDelaysMs[] = {100,  400,  1000, 2000,
-                                             4000, 8000, 15000};
-    for (int delay_ms : kBurstDelaysMs) {
-      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-          FROM_HERE,
-          base::BindOnce(&GrokFabInjector::BurstInject,
-                         weak_factory_.GetWeakPtr()),
-          base::Milliseconds(delay_ms));
-    }
   }
 
   void MaybeScheduleGrokWebBurst() {
@@ -957,12 +1035,6 @@ class GrokFabInjector : public content::WebContentsObserver,
   void BurstGrokWebSubmit() {
     MaybeInject();
     MaybeInjectGrokWebSubmit();
-  }
-
-  void BurstInject() {
-    if (!ShouldInject(web_contents()))
-      return;
-    MaybeInject();
   }
 
   void MaybeInject() {
