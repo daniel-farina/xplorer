@@ -30,11 +30,11 @@
           </button>
           <button type="button" class="search-mode" data-mode="imagine">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
-            <span>Imagine</span>
+            <span>Images</span>
           </button>
         </nav>
-        <label class="engine-pill" title="Default search engine (syncs with address bar)">
-          <span class="engine-pill__label">Engine</span>
+        <label class="engine-pill" id="engine-pill-wrap" title="Default search engine (syncs with address bar)">
+          <span class="engine-pill__label" id="engine-pill-label">Engine</span>
           <select id="search-engine-select" aria-label="Default search engine">
             <option value="grok">Grok</option>
             <option value="google">Google</option>
@@ -45,6 +45,16 @@
             <option value="kagi">Kagi</option>
             <option value="startpage">Startpage</option>
             <option value="xplor_ai">Xplor AI</option>
+          </select>
+          <select id="image-provider-select" aria-label="AI image generator provider" hidden>
+            <option value="openai">ChatGPT (OpenAI)</option>
+            <option value="grok">Grok Imagine</option>
+            <option value="gemini">Google Gemini</option>
+            <option value="whisk">Google Whisk</option>
+            <option value="bing">Bing Image Creator</option>
+            <option value="ideogram">Ideogram</option>
+            <option value="midjourney">Midjourney</option>
+            <option value="leonardo">Leonardo AI</option>
           </select>
         </label>
       </div>

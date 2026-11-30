@@ -4,12 +4,12 @@
 
 <h1 align="center">Xplor</h1>
 
-<p align="center"><b>The agentic browser with Grok in every tab.</b></p>
+<p align="center"><b>The AI-native Chromium browser built for the post-Arc era.</b></p>
 
 <p align="center">
-  Search, chat, build apps, and drive the web — with Grok woven into every page.<br>
-  Tabs organize themselves, agents run on a schedule or in the background, and an<br>
-  agentic Grok side panel rides along. No extensions, no copy‑paste. Just ask.
+  Bring your own AI — Claude Code, Google Antigravity, Grok, Codex, Gemini, Ollama, or Claude —<br>
+  paired with Arc-style Spaces &amp; auto-archived tabs, any search engine, multi-provider AI image<br>
+  generators, instant local app building, and an always-on MCP browser gateway.
 </p>
 
 <p align="center">
@@ -18,25 +18,22 @@
   <img src="https://img.shields.io/badge/Linux-x64-FCC624?logo=linux&logoColor=black" alt="Linux x64">
   <a href="https://github.com/daniel-farina/xplorer/releases"><img src="https://img.shields.io/github/v/release/daniel-farina/xplorer?color=2563eb" alt="Latest release"></a>
   <a href="https://github.com/daniel-farina/xplorer/stargazers"><img src="https://img.shields.io/github/stars/daniel-farina/xplorer?color=f5a623&label=%E2%AD%90%20stars" alt="GitHub stars"></a>
-  <a href="https://daniel-farina.github.io/xplorer/"><img src="https://img.shields.io/badge/website-xplorer-2563eb" alt="Website"></a>
+  <a href="https://xplor.sh"><img src="https://img.shields.io/badge/website-xplor.sh-2563eb" alt="Website"></a>
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/screenshot-hero-dark.png">
-    <img src="site/assets/screenshot-hero-light.png" alt="Xplor showing Grok Search on a new tab" width="860">
-  </picture>
+  <img src="branding/screenshot-hero.png" alt="Xplor v0.8.18 showing organized Development and AI &amp; Agents folders, Today Tidy &amp; Clear, GitHub, and the AI Chat side panel" width="880">
 </p>
 
-Xplor is a **full web browser** — a fork of Chromium (the real thing: Blink, V8, the
-multiprocess sandbox, the whole content layer) modified at the C++ source level to be
-**AI‑native**. Every site works, every extension runs, with the sandboxing you expect.
-Grok is woven in at the core, not bolted on: an agentic side panel, auto‑organized tabs,
-and agents that run on a schedule or quietly in the background. The same engine exposes a
-clean local API and a built‑in MCP gateway, so **any agent can drive the browser** — no
-launch flags, no setup dance — and the app keeps itself current with in‑app auto‑update.
+Xplor is a **full web browser** — a fork of Chromium (Blink, V8, the multiprocess sandbox,
+the whole content layer) modified at the C++ source level to be **AI‑native**. Every site
+works, every Chrome Web Store extension runs, with full Chromium site isolation. Bring your
+own local AI CLIs or cloud models into a built-in side panel, organize your work with
+Arc‑style Spaces and auto‑archived tabs, pick any search engine or AI image generator, and
+let any agent drive the browser over a token‑gated local API and bundled **MCP server** — no
+launch flags, no setup dance.
 
-> **Platform:** macOS — Apple Silicon (arm64) and Intel (x86_64) — **Windows x64**, and **Linux x64**. [Download the latest release](https://github.com/daniel-farina/xplorer/releases) or [build from source](#develop-locally).
+> **Platform:** **macOS Apple Silicon (arm64)**, **Windows x64**, and **Linux x64**. [Download the latest release](https://github.com/daniel-farina/xplorer/releases/latest) or [build from source](#develop-locally).
 
 ---
 
@@ -57,28 +54,34 @@ launch flags, no setup dance — and the app keeps itself current with in‑app 
 
 ## Features
 
-Real, shipping features — not a chat box in a sidebar.
+Real, shipping features — not a chat box bolted onto a sidebar.
 
-- **The "Grok it" button** — a floating Grok button on every page. Summarize the long
-  read, fact‑check a claim ("Is this true?"), explain it, or analyze it — the page is
-  handed to Grok in one click.
-- **Grok Build** — describe an app in plain words and Grok writes it, then runs it live in
-  a tab. Watch it build, then keep iterating just by chatting ("make the header sticky")
-  — it edits the app in place, beside a live preview.
-- **Apps & conversations** — every build gets its own folder and a dedicated conversation.
-  Browse the gallery, filter by status, rename, duplicate, export to a zip, or relaunch —
-  your apps and chats stay organized.
-- **Grok Search home** — new tabs open Grok Search (Web and Imagine modes built in). Make
-  the backdrop yours per light/dark mode: a solid color, a gradient, an animated star
-  field, the built‑in landscape, or your own image by drag‑and‑drop.
-- **One bar for all of Grok** — a unified toolbar across Grok Build, Grok Web, Imagine,
-  Groki, and X — on Xplor's own pages and as an overlay on grok.com, x.com, and
-  Grokipedia.
-- **Agent‑ready & MCP** — an always‑on local gateway and a bundled MCP server, so agents
-  like Grok, Claude, and Cursor can drive the browser natively: tabs, navigation, clicks,
-  text extraction, screenshots.
+- **Bring Your Own AI (Local CLIs + Cloud)** — auto-detects local AI CLIs (**Claude Code**,
+  **Google Antigravity**, **Grok Build CLI**, **OpenAI Codex**, **Gemini CLI**, **Ollama**,
+  or any custom CLI command) alongside cloud **Grok** and **Claude** accounts — with live
+  streaming, session resume, and Xplor browser MCP wired automatically.
+- **Arc-style Workspaces** — **Multi-Spaces**, one-click Today **Tidy** & **Clear**, **Tab
+  Auto-Archive**, **Shift+Click Peek**, a `>` **Command Bar** with `@engine` bangs (e.g.
+  `> split`, `> tidy`, `> copy`, `@google`), and AI-organized tab folders.
+- **Any Search Engine & Multi-Provider AI Image Generators** — unified omnibox & New Tab
+  search engine picker (Google, DuckDuckGo, Kagi, Perplexity, Brave, Grok, or custom URLs)
+  plus New Tab **Images** mode with **ChatGPT (OpenAI)**, **Grok Imagine**, **Google
+  Gemini**, **Google Whisk**, **Bing Image Creator**, **Ideogram**, **Midjourney**, and
+  **Leonardo AI**.
+- **Instant App Builder & Library** — describe an app in plain words and Xplor builds it
+  locally, then launches a live preview beside chat. Keep iterating by chatting; manage,
+  duplicate, or export builds from the Apps gallery.
+- **One-Click Page Actions** — floating AI button on every page to summarize, fact-check,
+  explain, or turn any page into an interactive app.
+- **Scheduled & Background Tasks** — run recurring agent workflows in hidden tabs protected
+  by a default-deny `FocusArbiter` so background tasks never steal your active tab.
+- **Always-On Agent Gateway & Bundled MCP** — loopback HTTP Agent API, raw CDP, and
+  stdlib-only `sdk/xplorer_mcp.py` so external agents drive tabs, clicks, text extraction,
+  and screenshots natively.
+- **In-App Auto-Update** — Sparkle on macOS and a SHA-256 verified in-app updater on
+  Windows & Linux.
 
-See it in motion on the [website](https://daniel-farina.github.io/xplorer/).
+See it in motion at **[xplor.sh](https://xplor.sh)**.
 
 ---
 
@@ -201,25 +204,23 @@ Full endpoint reference: [`docs/AGENT_API.md`](docs/AGENT_API.md).
 
 ## Download
 
-Latest builds — these links always point at the **newest release**. macOS builds
-are Developer ID–signed & notarized (open without Gatekeeper warnings); the
-Windows build isn't code‑signed yet (SmartScreen may warn — choose **More info →
-Run anyway**, and allow it in Defender if prompted).
+Latest builds — these links always point at the **newest release** (`v0.8.18+`). macOS builds
+are Developer ID–signed; the Windows build isn't code‑signed yet (SmartScreen may warn —
+choose **More info → Run anyway**).
 
 | Platform | Direct download |
 |----------|-----------------|
-| **macOS — Apple Silicon** (M1/M2/M3/M4) | [**Xplorer-macos-arm64.dmg**](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-macos-arm64.dmg) · [.zip](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-macos-arm64.zip) |
-| **macOS — Intel** | [**Xplorer-macos-x86_64.dmg**](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-macos-x86_64.dmg) · [.zip](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-macos-x86_64.zip) |
-| **Windows x64** (10/11) | [**Xplorer-windows-x64-installer.exe**](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-windows-x64-installer.exe) · [.zip](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-windows-x64.zip) |
-| **Linux x64** (Ubuntu 22.04+ / Debian 12+) | [**Xplorer-linux-x64.tar.gz**](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-linux-x64.tar.gz) · [checksum](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-linux-x64.sha256.txt) |
+| **macOS — Apple Silicon** (M1/M2/M3/M4) | [**Xplor-macos-arm64.dmg**](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-macos-arm64.dmg) · [.zip](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-macos-arm64.zip) · [SHA-256](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-macos-arm64.sha256.txt) |
+| **Windows x64** (10/11) | [**Xplor-windows-x64-installer.exe**](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-windows-x64-installer.exe) · [.zip](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-windows-x64.zip) · [SHA-256](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-windows-x64.sha256.txt) |
+| **Linux x64** (Ubuntu 22.04+ / Debian 12+) | [**Xplor-linux-x64.tar.gz**](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-linux-x64.tar.gz) · [SHA-256](https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-linux-x64.sha256.txt) |
 
-macOS: open the DMG and drag **Xplorer** to Applications. Windows: run the
-**installer** (`Xplorer-windows-x64-installer.exe` — creates Start‑menu & Desktop
-shortcuts), or grab the portable **`.zip`** and run **`Xplorer\Xplorer.exe`**.
+macOS: open the DMG and drag **Xplor** to Applications. Windows: run the
+**installer** (`Xplor-windows-x64-installer.exe` — creates Start‑menu & Desktop
+shortcuts), or grab the portable **`.zip`** and run **`Xplor\Xplor.exe`**.
 
 ### Linux install
 
-Portable **x86_64** build — no installer yet. Tested on Ubuntu 24.04; Ubuntu 22.04+
+Portable **x86_64** build — extract anywhere and run. Tested on Ubuntu 24.04; Ubuntu 22.04+
 and Debian 12+ should work. **Requires an x86_64 CPU** (Intel/AMD). ARM64 Linux
 (Raspberry Pi, Apple Silicon VMs) will fail with `Exec format error`.
 
@@ -227,11 +228,11 @@ and Debian 12+ should work. **Requires an x86_64 CPU** (Intel/AMD). ARM64 Linux
 
 ```sh
 cd ~/Downloads   # or wherever you want it
-curl -LO https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-linux-x64.tar.gz
-curl -LO https://github.com/daniel-farina/xplorer/releases/latest/download/Xplorer-linux-x64.sha256.txt
-sha256sum -c Xplorer-linux-x64.sha256.txt      # prints "...tar.gz: OK"
-tar -xzf Xplorer-linux-x64.tar.gz
-cd Xplorer-linux-x64
+curl -LO https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-linux-x64.tar.gz
+curl -LO https://github.com/daniel-farina/xplorer/releases/latest/download/Xplor-linux-x64.sha256.txt
+sha256sum -c Xplor-linux-x64.sha256.txt      # prints "...tar.gz: OK"
+tar -xzf Xplor-linux-x64.tar.gz
+cd Xplor-linux-x64
 ./xplorer
 ```
 
@@ -239,7 +240,7 @@ The `xplorer` wrapper launches the real `chrome` binary beside it. On first star
 the Agent Gateway writes `~/.xplorer/gateway.json` and listens on `127.0.0.1:9334`
 (confirm with `cat ~/.xplorer/gateway.json`).
 
-**Optional — add a menu shortcut** (while still inside `Xplorer-linux-x64/`):
+**Optional — add a menu shortcut** (while still inside `Xplor-linux-x64/`):
 
 ```sh
 sed "s|@@INSTALL_DIR@@|$PWD|g" xplorer.desktop > ~/.local/share/applications/xplorer.desktop

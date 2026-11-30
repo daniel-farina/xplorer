@@ -6,8 +6,63 @@ const modesEl = $('#search-modes');
 const leadIcon = $('#search-lead-icon');
 const errorEl = $('#search-error');
 const engineSelect = $('#search-engine-select');
+const imageProviderSelect = $('#image-provider-select');
+const enginePillWrap = $('#engine-pill-wrap');
+const enginePillLabel = $('#engine-pill-label');
 
 const SEARCH_ENGINE_SYNC_KEY = 'xplorer_search_engine_sync';
+const IMAGE_PROVIDER_STORAGE_KEY = 'xplorer_image_provider';
+
+const IMAGE_PROVIDERS = {
+  openai: {
+    name: 'ChatGPT (OpenAI)',
+    buildUrl: async (q) => `https://chatgpt.com/?q=${encodeURIComponent(`Create an image: ${q}`)}`,
+  },
+  grok: {
+    name: 'Grok Imagine',
+    buildUrl: async (q) => await imagineUrlForQuery(q, 'https://grok.com/imagine'),
+  },
+  gemini: {
+    name: 'Google Gemini',
+    buildUrl: async (q) => `https://gemini.google.com/app?q=${encodeURIComponent(`Generate an image: ${q}`)}`,
+    copyPrompt: true,
+  },
+  whisk: {
+    name: 'Google Whisk',
+    buildUrl: async () => 'https://labs.google/fx/tools/whisk',
+    copyPrompt: true,
+  },
+  bing: {
+    name: 'Bing Image Creator',
+    buildUrl: async (q) => `https://www.bing.com/images/create?q=${encodeURIComponent(q)}`,
+  },
+  ideogram: {
+    name: 'Ideogram',
+    buildUrl: async () => 'https://ideogram.ai/',
+    copyPrompt: true,
+  },
+  midjourney: {
+    name: 'Midjourney',
+    buildUrl: async () => 'https://www.midjourney.com/imagine',
+    copyPrompt: true,
+  },
+  leonardo: {
+    name: 'Leonardo AI',
+    buildUrl: async () => 'https://app.leonardo.ai/image-generation',
+    copyPrompt: true,
+  },
+};
+
+function getStoredImageProvider() {
+  try {
+    const saved = localStorage.getItem(IMAGE_PROVIDER_STORAGE_KEY);
+    if (saved && IMAGE_PROVIDERS[saved]) return saved;
+  } catch { /* ignore */ }
+  return 'openai';
+}
+
+let activeImageProvider = getStoredImageProvider();
+if (imageProviderSelect) imageProviderSelect.value = activeImageProvider;
 
 let mode = 'web';
 let activeEngine = {
@@ -31,7 +86,8 @@ function showSearchError(msg) {
 function updatePlaceholder() {
   if (!input) return;
   if (mode === 'imagine') {
-    input.placeholder = 'Describe an image to imagine…';
+    const pname = IMAGE_PROVIDERS[activeImageProvider]?.name || 'AI';
+    input.placeholder = `Describe an image to create with ${pname}…`;
   } else {
     const name = activeEngine?.name || 'the web';
     input.placeholder = `Search ${name} or enter a URL…`;
@@ -53,12 +109,21 @@ function syncUrl() {
 function setMode(next) {
   if (!['web', 'imagine'].includes(next)) next = 'web';
   mode = next;
+  const isImg = mode === 'imagine';
   modesEl?.querySelectorAll('[data-mode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   });
   if (leadIcon) leadIcon.innerHTML = LEAD_ICONS[mode] || LEAD_ICONS.web;
   const label = submitBtn?.querySelector('span');
-  if (label) label.textContent = mode === 'imagine' ? 'Create' : 'Search';
+  if (label) label.textContent = isImg ? 'Create' : 'Search';
+  if (enginePillLabel) enginePillLabel.textContent = isImg ? 'Generator' : 'Engine';
+  if (enginePillWrap) {
+    enginePillWrap.title = isImg
+      ? 'AI image generator provider'
+      : 'Default search engine (syncs with address bar)';
+  }
+  if (engineSelect) engineSelect.hidden = isImg;
+  if (imageProviderSelect) imageProviderSelect.hidden = !isImg;
   updatePlaceholder();
   showSearchError('');
   syncUrl();
@@ -149,6 +214,15 @@ engineSelect?.addEventListener('change', async () => {
   }
 });
 
+imageProviderSelect?.addEventListener('change', () => {
+  const chosen = imageProviderSelect.value;
+  if (!IMAGE_PROVIDERS[chosen]) return;
+  activeImageProvider = chosen;
+  try { localStorage.setItem(IMAGE_PROVIDER_STORAGE_KEY, chosen); } catch {}
+  updatePlaceholder();
+  input?.focus();
+});
+
 async function executeSearch(query) {
   showSearchError('');
   const direct = mode === 'web' ? looksLikeDirectUrl(query) : null;
@@ -159,7 +233,11 @@ async function executeSearch(query) {
   if (submitBtn) submitBtn.disabled = true;
   try {
     if (mode === 'imagine') {
-      window.location.href = await imagineUrlForQuery(query, 'https://grok.com/imagine');
+      const provider = IMAGE_PROVIDERS[activeImageProvider] || IMAGE_PROVIDERS.openai;
+      if (provider.copyPrompt && navigator.clipboard?.writeText) {
+        try { await navigator.clipboard.writeText(query.trim()); } catch { /* ignore */ }
+      }
+      window.location.href = await provider.buildUrl(query.trim());
       return;
     }
     const engId = activeEngine?.id || '';
@@ -214,6 +292,11 @@ input?.addEventListener('input', () => {
 
 window.addEventListener('storage', (e) => {
   if (e.key === SEARCH_ENGINE_SYNC_KEY) loadSearchEngines();
+  if (e.key === IMAGE_PROVIDER_STORAGE_KEY && imageProviderSelect) {
+    activeImageProvider = getStoredImageProvider();
+    imageProviderSelect.value = activeImageProvider;
+    updatePlaceholder();
+  }
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') loadSearchEngines();
