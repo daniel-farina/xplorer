@@ -5314,9 +5314,11 @@ index fd63fdec82..4ccbb65bba 100644
                                         : kLiquidGlassOpacityLightMode);
  
 +  // XPLORER: the margin around the page should read as frosted glass, not a
-+  // clear hole and not a solid bar. A lighter wash lets the blur show.
++  // clear hole and not a solid bar. Dark mode looks crisp at 0.42; Light mode
++  // needs a stronger milky frost (0.62) so dark windows/wallpapers behind the
++  // browser never turn the glass charcoal underneath dark Light-mode text.
 +  if (is_vertical_tabs && opacity_value < 0.0) {
-+    opacity = is_dark_mode ? 0.42 : 0.22;
++    opacity = is_dark_mode ? 0.42 : 0.62;
 +  }
 +
    return std::clamp(opacity, 0.0, 1.0);

@@ -3,11 +3,15 @@
 
 #include "chrome/browser/ui/views/xplorer/xplorer_sidebar_section_label.h"
 
+#include <string>
+
 #include "build/build_config.h"
+#include "chrome/browser/grok_companion/grok_companion_util.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/color/color_provider.h"
+#include "ui/gfx/color_utils.h"
 #include "ui/gfx/font.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/native_theme/native_theme.h"
@@ -17,6 +21,26 @@ namespace xplorer {
 
 namespace {
 constexpr int kSectionHeight = 18;
+
+bool ParseHexColor(const std::string& hex, SkColor* out) {
+  if (hex.size() != 7 || hex[0] != '#') {
+    return false;
+  }
+  auto nibble = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+  };
+  int r1 = nibble(hex[1]), r2 = nibble(hex[2]);
+  int g1 = nibble(hex[3]), g2 = nibble(hex[4]);
+  int b1 = nibble(hex[5]), b2 = nibble(hex[6]);
+  if (r1 < 0 || r2 < 0 || g1 < 0 || g2 < 0 || b1 < 0 || b2 < 0) {
+    return false;
+  }
+  *out = SkColorSetRGB((r1 << 4) | r2, (g1 << 4) | g2, (b1 << 4) | b2);
+  return true;
+}
 }  // namespace
 
 int g_sample_x = 0;
@@ -32,10 +56,22 @@ void NoteSidebarSampleBounds(const gfx::Rect& screen_bounds) {
 }
 
 bool SidebarBackdropIsDark() {
-  // Follow the system appearance. Sampling the pixels behind the window
-  // needed Screen Recording permission and ran on every tab repaint.
-  return ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
-         ui::NativeTheme::PreferredColorScheme::kDark;
+  if (ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+      ui::NativeTheme::PreferredColorScheme::kDark) {
+    return true;
+  }
+  // Also flip to light ink if the user explicitly chose a dark Space/panel
+  // tint color while running macOS in Light Mode.
+  std::string hex = grok_companion::GetActiveSpace().color;
+  if (hex.empty()) {
+    hex = grok_companion::GetThemeColor();
+  }
+  SkColor tint = SK_ColorTRANSPARENT;
+  if (ParseHexColor(hex, &tint) &&
+      color_utils::GetRelativeLuminance(tint) < 0.25f) {
+    return true;
+  }
+  return false;
 }
 
 SkColor SidebarInkColor() {
