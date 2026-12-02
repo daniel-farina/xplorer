@@ -42,6 +42,7 @@ class XplorerSidebarScheduledView : public views::View {
 
   // views::View:
   void VisibilityChanged(views::View* starting_from, bool is_visible) override;
+  void OnThemeChanged() override;
 
  private:
   // Kick off an async snapshot fetch; the reply lands in OnJobs() on this
@@ -49,6 +50,9 @@ class XplorerSidebarScheduledView : public views::View {
   void Refresh();
   // Rebuild the section's children from a {"version":1,"jobs":[...]} snapshot.
   void OnJobs(base::DictValue snapshot);
+  void RebuildFromCache();
+  void ToggleExpanded();
+  void OpenAllSchedules();
   void ScheduleNextRefresh(bool any_running);
 
   // Row click: open the Grok side panel and navigate it to the job's detail page
@@ -58,6 +62,9 @@ class XplorerSidebarScheduledView : public views::View {
   const raw_ptr<BrowserWindowInterface> browser_;
   base::RepeatingTimer refresh_timer_;
   std::string last_snapshot_sig_;
+  base::DictValue last_snapshot_;
+  bool expanded_ = false;
+  bool user_toggled_ = false;
   base::WeakPtrFactory<XplorerSidebarScheduledView> weak_factory_{this};
 };
 

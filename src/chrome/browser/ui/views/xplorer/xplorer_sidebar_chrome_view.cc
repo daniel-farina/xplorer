@@ -117,13 +117,13 @@ namespace xplorer {
 
 namespace {
 
-constexpr gfx::Insets kHeaderMargins = gfx::Insets::TLBR(6, 8, 2, 8);
-constexpr gfx::Insets kSectionLabelMargins = gfx::Insets::TLBR(14, 10, 2, 8);
+constexpr gfx::Insets kHeaderMargins = gfx::Insets::TLBR(8, 10, 4, 8);
+constexpr gfx::Insets kSectionLabelMargins = gfx::Insets::TLBR(10, 10, 2, 8);
 constexpr int kSpaceSwatchSize = 16;
-constexpr int kPinSize = 34;
-constexpr int kPinsPerRow = 6;
-constexpr int kMaxPins = 12;
-constexpr int kPinIcon = 18;
+constexpr int kPinSize = 38;
+constexpr int kPinsPerRow = 5;
+constexpr int kMaxPins = 10;
+constexpr int kPinIcon = 19;
 constexpr SkColor kDefaultSwatch = SkColorSetRGB(0x7D, 0x87, 0x94);
 
 constexpr net::NetworkTrafficAnnotationTag kPinnedAppFaviconAnnotation =
@@ -440,19 +440,18 @@ class PinnedAppButton : public views::ImageButton,
                             ui::mojom::MenuSourceType::kMouse);
   }
 
-  // Each pin sits on a crisp rounded frosted tile. Light surface ensures dark
-  // site logos (like GitHub) stay crisp on a dark sidebar.
+  // Each pin sits on a crisp Arc/Dia frosted squircle tile.
   void OnThemeChanged() override {
     views::ImageButton::OnThemeChanged();
-    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), 9.0f);
+    views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), 10.0f);
     const SkColor tile = SidebarBackdropIsDark()
-                             ? SkColorSetARGB(0xDC, 0xF0, 0xF2, 0xF5)
-                             : SkColorSetARGB(0xCC, 0xFF, 0xFF, 0xFF);
+                             ? SkColorSetARGB(0xE0, 0xF2, 0xF4, 0xF8)
+                             : SkColorSetARGB(0xD8, 0xFF, 0xFF, 0xFF);
     const SkColor border = SidebarBackdropIsDark()
                                ? SkColorSetARGB(0x28, 0xFF, 0xFF, 0xFF)
-                               : SkColorSetARGB(0x18, 0x0E, 0x10, 0x15);
-    SetBackground(views::CreateRoundedRectBackground(tile, 9.0f));
-    SetBorder(views::CreateRoundedRectBorder(1, 9, border));
+                               : SkColorSetARGB(0x16, 0x0E, 0x10, 0x15);
+    SetBackground(views::CreateRoundedRectBackground(tile, 10.0f));
+    SetBorder(views::CreateRoundedRectBorder(1, 10, border));
   }
 
   void OnIcon(const favicon_base::LargeIconResult& result) {
@@ -787,17 +786,21 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
   layout->set_cross_axis_alignment(
       views::BoxLayout::CrossAxisAlignment::kStretch);
 
-  // Favorites: rows of up to kPinsPerRow tiles, then a "+" tile.
+  // Favorites: Arc-style evenly-stretched rows of frosted tiles.
   pins_ = AddChildView(std::make_unique<views::View>());
-  pins_->SetLayoutManager(std::make_unique<views::BoxLayout>(
-      views::BoxLayout::Orientation::kVertical, gfx::Insets::VH(8, 8), 6));
+  auto* pins_layout =
+      pins_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+          views::BoxLayout::Orientation::kVertical,
+          gfx::Insets::TLBR(4, 8, 8, 8), 6));
+  pins_layout->set_cross_axis_alignment(
+      views::BoxLayout::CrossAxisAlignment::kStretch);
   pins_->SetVisible(false);
 
   auto* header = AddChildView(std::make_unique<views::View>());
   space_header_ = header;
   auto* header_layout =
       header->SetLayoutManager(std::make_unique<views::BoxLayout>(
-          views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(2, 4),
+          views::BoxLayout::Orientation::kHorizontal, gfx::Insets::VH(2, 2),
           6));
   header_layout->set_cross_axis_alignment(
       views::BoxLayout::CrossAxisAlignment::kCenter);
@@ -817,6 +820,18 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
           views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 3));
   dots_layout->set_cross_axis_alignment(
       views::BoxLayout::CrossAxisAlignment::kCenter);
+  // Compact Arc-style "+" create menu tucked cleanly on the right edge of the
+  // Space header (Chat & Extensions now live in the top-right toolbar).
+  create_button_ = header->AddChildView(std::make_unique<views::LabelButton>(
+      base::BindRepeating(&XplorerSidebarChromeView::ShowCreateMenu,
+                          base::Unretained(this), gfx::Point()),
+      std::u16string()));
+  create_button_->SetTooltipText(u"New tab, folder, favorite, or split");
+  create_button_->SetAccessibleName(u"New");
+  create_button_->SetHorizontalAlignment(gfx::ALIGN_CENTER);
+  create_button_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(4, 5)));
+  views::InstallRoundRectHighlightPathGenerator(create_button_, gfx::Insets(),
+                                                7.0f);
 
   // Back, forward, reload, then the address field. This replaces the toolbar
   // that used to sit across the top of the page.
@@ -863,48 +878,12 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
   field->SetAccessibleName(u"Search or Enter URL");
   capsule_layout->SetFlexForView(field, 1);
 
-  // Chat, extensions, and create menu. Styled as refined frosted pills with
-  // crisp vector icons so the sidebar header feels intentional and balanced.
-  tools_ = AddChildView(std::make_unique<views::View>());
-  auto* tools_layout =
-      tools_->SetLayoutManager(std::make_unique<views::BoxLayout>(
-          views::BoxLayout::Orientation::kHorizontal,
-          gfx::Insets::TLBR(4, 8, 4, 8), 6));
-  tools_layout->set_cross_axis_alignment(
-      views::BoxLayout::CrossAxisAlignment::kCenter);
-  chat_button_ = tools_->AddChildView(std::make_unique<views::LabelButton>(
-      base::BindRepeating(&XplorerSidebarChromeView::ToggleChat,
-                          base::Unretained(this)),
-      u"Chat"));
-  chat_button_->SetTooltipText(u"Toggle AI Chat side panel");
-  chat_button_->SetImageLabelSpacing(6);
-  chat_button_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(5, 10)));
-  views::InstallRoundRectHighlightPathGenerator(chat_button_, gfx::Insets(),
-                                                9.0f);
-
-  extensions_button_ =
-      tools_->AddChildView(std::make_unique<views::LabelButton>(
-          base::BindRepeating(&XplorerSidebarChromeView::OpenExtensions,
-                              base::Unretained(this)),
-          std::u16string()));
-  extensions_button_->SetTooltipText(u"Extensions");
-  extensions_button_->SetAccessibleName(u"Extensions");
-  extensions_button_->SetHorizontalAlignment(gfx::ALIGN_CENTER);
-  extensions_button_->SetBorder(
-      views::CreateEmptyBorder(gfx::Insets::VH(5, 7)));
-  views::InstallRoundRectHighlightPathGenerator(extensions_button_,
-                                                gfx::Insets(), 9.0f);
-
-  create_button_ = tools_->AddChildView(std::make_unique<views::LabelButton>(
-      base::BindRepeating(&XplorerSidebarChromeView::ShowCreateMenu,
-                          base::Unretained(this), gfx::Point()),
-      std::u16string()));
-  create_button_->SetTooltipText(u"New tab, folder, favorite, or split");
-  create_button_->SetAccessibleName(u"New");
-  create_button_->SetHorizontalAlignment(gfx::ALIGN_CENTER);
-  create_button_->SetBorder(views::CreateEmptyBorder(gfx::Insets::VH(5, 7)));
-  views::InstallRoundRectHighlightPathGenerator(create_button_, gfx::Insets(),
-                                                9.0f);
+  // Chat & Extensions now live cleanly in the top-right toolbar next to the
+  // address bar, and "+" lives in the Space header — keeping Favorites directly
+  // below the Space header (Arc/Dia hierarchy).
+  tools_ = nullptr;
+  chat_button_ = nullptr;
+  extensions_button_ = nullptr;
 
   // Arc-style Today row: "TODAY" on the left, compact Tidy + Clear on the right.
   auto* today_row = AddChildView(std::make_unique<views::View>());
@@ -957,10 +936,8 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
   }
   if (space_header_)
     ReorderChildView(space_header_, 0);
-  if (tools_)
-    ReorderChildView(tools_, 1);
   if (pins_)
-    ReorderChildView(pins_, 2);
+    ReorderChildView(pins_, 1);
 
   HostExtensions();
   set_context_menu_controller(this);
@@ -1132,22 +1109,8 @@ void XplorerSidebarChromeView::OpenExtensions() {
 }
 
 void XplorerSidebarChromeView::HostExtensions() {
-  if (extensions_view_ || !tools_ || !browser_)
-    return;
-  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
-  if (!browser_view || !browser_view->toolbar())
-    return;
-  ExtensionsToolbarDesktop* extensions =
-      browser_view->toolbar()->extensions_container();
-  if (!extensions || extensions->parent() == tools_)
-    return;
-  if (extensions->parent())
-    extensions->parent()->RemoveChildView(extensions);
-  tools_->AddChildView(extensions);
-  extensions->SetVisible(true);
-  extensions_view_ = extensions;
-  if (auto* layout = static_cast<views::BoxLayout*>(tools_->GetLayoutManager()))
-    layout->SetFlexForView(extensions, 1);
+  // Extensions now live natively in the top-right toolbar next to the address
+  // bar and AI Chat toggle (Arc/Dia style) instead of above sidebar Favorites.
 }
 
 void XplorerSidebarChromeView::ReturnExtensions() {
@@ -1416,10 +1379,11 @@ void XplorerSidebarChromeView::ReloadChrome() {
   pins_->RemoveAllChildViews();
   int shown = 0;
   views::View* row = nullptr;
+  views::BoxLayout* row_layout = nullptr;
   auto next_slot = [&]() -> views::View* {
     if (!row || static_cast<int>(row->children().size()) >= kPinsPerRow) {
       row = pins_->AddChildView(std::make_unique<views::View>());
-      row->SetLayoutManager(std::make_unique<views::BoxLayout>(
+      row_layout = row->SetLayoutManager(std::make_unique<views::BoxLayout>(
           views::BoxLayout::Orientation::kHorizontal, gfx::Insets(), 6));
     }
     return row;
@@ -1434,10 +1398,13 @@ void XplorerSidebarChromeView::ReloadChrome() {
       continue;
     const std::u16string name =
         label ? base::UTF8ToUTF16(*label) : std::u16string(u"Pinned app");
-    next_slot()->AddChildView(std::make_unique<PinnedAppButton>(
+    auto* pin = next_slot()->AddChildView(std::make_unique<PinnedAppButton>(
         this, profile_, url, name,
         base::BindRepeating(&XplorerSidebarChromeView::OpenPinned,
                             base::Unretained(this), url)));
+    if (row_layout) {
+      row_layout->SetFlexForView(pin, 1);
+    }
     ++shown;
     if (shown >= kMaxPins)
       break;
@@ -1920,12 +1887,14 @@ void XplorerSidebarChromeView::ApplySidebarTone() {
         views::CreateRoundedRectBackground(pill_bg, 9.0f));
   }
   if (create_button_) {
-    create_button_->SetEnabledTextColors(ink);
+    create_button_->SetEnabledTextColors(muted_ink);
     create_button_->SetImageModel(
         views::Button::STATE_NORMAL,
-        ui::ImageModel::FromVectorIcon(kAddIcon, ink, 15));
-    create_button_->SetBackground(
-        views::CreateRoundedRectBackground(pill_bg, 9.0f));
+        ui::ImageModel::FromVectorIcon(kAddIcon, muted_ink, 14));
+    create_button_->SetImageModel(
+        views::Button::STATE_HOVERED,
+        ui::ImageModel::FromVectorIcon(kAddIcon, ink, 14));
+    create_button_->SetBackground(nullptr);
   }
   if (url_field_) {
     url_field_->SetColor(ink);

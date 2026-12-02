@@ -1219,6 +1219,89 @@ def patch_quiet_toolbar_edge(src: Path):
     print(f"  edited: {path}")
 
 
+def patch_top_right_chat_and_extensions(src: Path):
+    """Arc/Dia: keep Extensions + AI Chat toggle on the top-right toolbar edge."""
+    hdr = src / "chrome/browser/ui/views/toolbar/toolbar_view.h"
+    htext = hdr.read_text()
+    if "xplorer_chat_button_" not in htext:
+        old_h = "  raw_ptr<BrowserAppMenuButton> app_menu_button_ = nullptr;\n"
+        new_h = (
+            "  raw_ptr<BrowserAppMenuButton> app_menu_button_ = nullptr;\n"
+            "  raw_ptr<ToolbarButton> xplorer_chat_button_ = nullptr;\n"
+        )
+        if old_h in htext:
+            hdr.write_text(htext.replace(old_h, new_h, 1))
+            print(f"  edited: {hdr}")
+
+    cc = src / "chrome/browser/ui/views/toolbar/toolbar_view.cc"
+    text = cc.read_text()
+    changed = False
+    if "grok_companion_util.h" not in text:
+        old_inc = '#include "chrome/browser/ui/views/toolbar/toolbar_button.h"\n'
+        new_inc = (
+            '#include "chrome/browser/grok_companion/grok_companion_util.h"\n'
+            '#include "chrome/browser/ui/views/toolbar/toolbar_button.h"\n'
+        )
+        if old_inc in text:
+            text = text.replace(old_inc, new_inc, 1)
+            changed = True
+    if "xplorer_chat_button_" not in text:
+        old_btn = (
+            "    app_menu_button->SetID(VIEW_ID_APP_MENU);\n"
+            "    app_menu_button_ = AddChildView(std::move(app_menu_button));\n"
+            "  }\n"
+        )
+        new_btn = (
+            "    app_menu_button->SetID(VIEW_ID_APP_MENU);\n"
+            "    app_menu_button_ = AddChildView(std::move(app_menu_button));\n"
+            "  }\n\n"
+            "  // XPLORER: Top-right AI Chat side-panel toggle button next to address bar &\n"
+            "  // extensions, matching Arc/Dia's right-side panel ergonomics.\n"
+            "  {\n"
+            "    auto chat_btn = std::make_unique<ToolbarButton>(base::BindRepeating(\n"
+            "        [](Browser* b) {\n"
+            "          if (b)\n"
+            "            grok_companion::ToggleGrokSidePanel(b);\n"
+            "        },\n"
+            "        base::Unretained(browser_)));\n"
+            "    chat_btn->SetVectorIcon(kDockToRightSparkCustomIcon);\n"
+            "    chat_btn->SetTooltipText(u\"Toggle AI Chat\");\n"
+            "    chat_btn->GetViewAccessibility().SetName(u\"Toggle AI Chat\");\n"
+            "    xplorer_chat_button_ = AddChildView(std::move(chat_btn));\n"
+            "  }\n"
+        )
+        if old_btn in text:
+            text = text.replace(old_btn, new_btn, 1)
+            changed = True
+    old_hide = (
+        "    hide(app_menu_button_);\n"
+        "    hide(extensions_container_);\n"
+    )
+    new_show = (
+        "    hide(app_menu_button_);\n"
+        "    // XPLORER: keep Extensions + AI Chat toggle cleanly on the top-right edge\n"
+        "    // next to the address bar (Arc/Dia style) instead of above sidebar pins.\n"
+        "    if (extensions_container_) {\n"
+        "      extensions_container_->SetVisible(true);\n"
+        "      extensions_container_->SetProperty(views::kMarginsKey,\n"
+        "                                         gfx::Insets::TLBR(0, 6, 0, 2));\n"
+        "    }\n"
+        "    if (xplorer_chat_button_) {\n"
+        "      xplorer_chat_button_->SetVisible(true);\n"
+        "      xplorer_chat_button_->SetProperty(views::kMarginsKey,\n"
+        "                                        gfx::Insets::TLBR(0, 2, 0, 4));\n"
+        "    }\n"
+    )
+    if old_hide in text:
+        text = text.replace(old_hide, new_show, 1)
+        changed = True
+    if changed:
+        cc.write_text(text)
+        print(f"  edited: {cc}")
+    else:
+        print(f"  skip (already applied): {cc.name}")
+
+
 def patch_quiet_toolbar_pins(src: Path):
     """Arc/Dia: the toolbar keeps Grok and drops Chrome Labs and tab search."""
     path = src / (
@@ -4141,6 +4224,7 @@ def legacy_main(src: Path):
     patch_hide_idle_reload(src)
     patch_quiet_omnibox_icon(src)
     patch_quiet_bookmark_star(src)
+    patch_top_right_chat_and_extensions(src)
 
     patch_xplorer_settings_access(src)
 
