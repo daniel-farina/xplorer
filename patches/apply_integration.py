@@ -1220,13 +1220,14 @@ def patch_quiet_toolbar_edge(src: Path):
 
 
 def patch_top_right_chat_and_extensions(src: Path):
-    """Arc/Dia: keep Extensions + AI Chat toggle on the top-right toolbar edge."""
+    """Arc/Dia: keep crisp fixed-size Extensions + AI Chat toggles on top-right toolbar."""
     hdr = src / "chrome/browser/ui/views/toolbar/toolbar_view.h"
     htext = hdr.read_text()
-    if "xplorer_chat_button_" not in htext:
+    if "xplorer_extensions_button_" not in htext:
         old_h = "  raw_ptr<BrowserAppMenuButton> app_menu_button_ = nullptr;\n"
         new_h = (
             "  raw_ptr<BrowserAppMenuButton> app_menu_button_ = nullptr;\n"
+            "  raw_ptr<ToolbarButton> xplorer_extensions_button_ = nullptr;\n"
             "  raw_ptr<ToolbarButton> xplorer_chat_button_ = nullptr;\n"
         )
         if old_h in htext:
@@ -1240,12 +1241,15 @@ def patch_top_right_chat_and_extensions(src: Path):
         old_inc = '#include "chrome/browser/ui/views/toolbar/toolbar_button.h"\n'
         new_inc = (
             '#include "chrome/browser/grok_companion/grok_companion_util.h"\n'
+            '#include "chrome/browser/ui/singleton_tabs.h"\n'
             '#include "chrome/browser/ui/views/toolbar/toolbar_button.h"\n'
+            '#include "chrome/common/webui_url_constants.h"\n'
+            '#include "components/vector_icons/vector_icons.h"\n'
         )
         if old_inc in text:
             text = text.replace(old_inc, new_inc, 1)
             changed = True
-    if "xplorer_chat_button_" not in text:
+    if "xplorer_extensions_button_" not in text:
         old_btn = (
             "    app_menu_button->SetID(VIEW_ID_APP_MENU);\n"
             "    app_menu_button_ = AddChildView(std::move(app_menu_button));\n"
@@ -1255,16 +1259,31 @@ def patch_top_right_chat_and_extensions(src: Path):
             "    app_menu_button->SetID(VIEW_ID_APP_MENU);\n"
             "    app_menu_button_ = AddChildView(std::move(app_menu_button));\n"
             "  }\n\n"
-            "  // XPLORER: Top-right AI Chat side-panel toggle button next to address bar &\n"
-            "  // extensions, matching Arc/Dia's right-side panel ergonomics.\n"
+            "  // XPLORER: Top-right Extensions & AI Chat toggle buttons next to address bar,\n"
+            "  // using fixed-size ToolbarButtons so they never clip or show Chrome's divider.\n"
             "  {\n"
+            "    auto ext_btn = std::make_unique<ToolbarButton>(base::BindRepeating(\n"
+            "        [](Browser* b) {\n"
+            "          if (!b)\n"
+            "            return;\n"
+            "          if (auto* container = ExtensionsContainer::From(*b)) {\n"
+            "            container->ToggleExtensionsMenu();\n"
+            "            return;\n"
+            "          }\n"
+            "          ::ShowSingletonTab(b, GURL(chrome::kChromeUIExtensionsURL));\n"
+            "        },\n"
+            "        base::Unretained(browser_)));\n"
+            "    ext_btn->SetVectorIcon(vector_icons::kExtensionFilledIcon);\n"
+            "    ext_btn->SetTooltipText(u\"Extensions\");\n"
+            "    ext_btn->GetViewAccessibility().SetName(u\"Extensions\");\n"
+            "    xplorer_extensions_button_ = AddChildView(std::move(ext_btn));\n\n"
             "    auto chat_btn = std::make_unique<ToolbarButton>(base::BindRepeating(\n"
             "        [](Browser* b) {\n"
             "          if (b)\n"
             "            grok_companion::ToggleGrokSidePanel(b);\n"
             "        },\n"
             "        base::Unretained(browser_)));\n"
-            "    chat_btn->SetVectorIcon(kDockToRightSparkCustomIcon);\n"
+            "    chat_btn->SetVectorIcon(vector_icons::kChatSparkIcon);\n"
             "    chat_btn->SetTooltipText(u\"Toggle AI Chat\");\n"
             "    chat_btn->GetViewAccessibility().SetName(u\"Toggle AI Chat\");\n"
             "    xplorer_chat_button_ = AddChildView(std::move(chat_btn));\n"
@@ -1279,12 +1298,13 @@ def patch_top_right_chat_and_extensions(src: Path):
     )
     new_show = (
         "    hide(app_menu_button_);\n"
-        "    // XPLORER: keep Extensions + AI Chat toggle cleanly on the top-right edge\n"
-        "    // next to the address bar (Arc/Dia style) instead of above sidebar pins.\n"
-        "    if (extensions_container_) {\n"
-        "      extensions_container_->SetVisible(true);\n"
-        "      extensions_container_->SetProperty(views::kMarginsKey,\n"
-        "                                         gfx::Insets::TLBR(0, 6, 0, 2));\n"
+        "    hide(extensions_container_);\n"
+        "    // XPLORER: keep crisp fixed-size Extensions + AI Chat toggles on the\n"
+        "    // top-right edge next to the address bar (Arc/Dia style).\n"
+        "    if (xplorer_extensions_button_) {\n"
+        "      xplorer_extensions_button_->SetVisible(true);\n"
+        "      xplorer_extensions_button_->SetProperty(views::kMarginsKey,\n"
+        "                                              gfx::Insets::TLBR(0, 6, 0, 2));\n"
         "    }\n"
         "    if (xplorer_chat_button_) {\n"
         "      xplorer_chat_button_->SetVisible(true);\n"
@@ -1292,7 +1312,7 @@ def patch_top_right_chat_and_extensions(src: Path):
         "                                        gfx::Insets::TLBR(0, 2, 0, 4));\n"
         "    }\n"
     )
-    if old_hide in text:
+    if old_hide in text and "xplorer_extensions_button_->SetVisible" not in text:
         text = text.replace(old_hide, new_show, 1)
         changed = True
     if changed:

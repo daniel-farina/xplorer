@@ -440,15 +440,16 @@ class PinnedAppButton : public views::ImageButton,
                             ui::mojom::MenuSourceType::kMouse);
   }
 
-  // Each pin sits on a crisp Arc/Dia frosted squircle tile.
+  // Each pin sits on a translucent Arc/Dia frosted squircle tile that blends
+  // naturally into both Light and Dark sidebars without loud white boxes.
   void OnThemeChanged() override {
     views::ImageButton::OnThemeChanged();
     views::InstallRoundRectHighlightPathGenerator(this, gfx::Insets(), 10.0f);
     const SkColor tile = SidebarBackdropIsDark()
-                             ? SkColorSetARGB(0xE0, 0xF2, 0xF4, 0xF8)
-                             : SkColorSetARGB(0xD8, 0xFF, 0xFF, 0xFF);
+                             ? SkColorSetARGB(0x20, 0xFF, 0xFF, 0xFF)
+                             : SkColorSetARGB(0x14, 0x0E, 0x10, 0x15);
     const SkColor border = SidebarBackdropIsDark()
-                               ? SkColorSetARGB(0x28, 0xFF, 0xFF, 0xFF)
+                               ? SkColorSetARGB(0x1C, 0xFF, 0xFF, 0xFF)
                                : SkColorSetARGB(0x16, 0x0E, 0x10, 0x15);
     SetBackground(views::CreateRoundedRectBackground(tile, 10.0f));
     SetBorder(views::CreateRoundedRectBorder(1, 10, border));
