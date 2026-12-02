@@ -416,6 +416,18 @@ html[data-theme="light"][data-bg-type="stars"] .nt-scrim { background: rgba(255,
   text-shadow: 0 2px 14px var(--shadow);
 }
 
+/* Keep hero logo + wordmark crisp even if a user picks a dark backdrop in Light Mode */
+html[data-bg-luminance="dark"] .xplor-hero-wordmark {
+  color: #f4f4f6;
+}
+html[data-bg-luminance="dark"] .xplor-hero-mark {
+  background: #f4f4f6;
+  color: #09090b;
+}
+html[data-bg-luminance="light"] .xplor-hero-wordmark {
+  color: #0e1015;
+}
+
 .search-controls-row {
   display: flex;
   align-items: center;

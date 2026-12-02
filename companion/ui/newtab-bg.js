@@ -53,7 +53,39 @@
   }
 
   function currentMode() {
-    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    var attr = document.documentElement.getAttribute('data-theme');
+    if (attr === 'dark' || attr === 'light') return attr;
+    return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+      ? 'dark' : 'light';
+  }
+
+  function hexLuminance(hex) {
+    if (!hex || typeof hex !== 'string') return null;
+    var m = hex.trim().match(/^#([0-9a-f]{6})$/i);
+    if (!m) return null;
+    var n = parseInt(m[1], 16);
+    var r = ((n >> 16) & 255) / 255;
+    var g = ((n >> 8) & 255) / 255;
+    var b = (n & 255) / 255;
+    var lin = function (c) { return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  }
+
+  function isBackdropDark(mode, cfg) {
+    if (!cfg) return mode === 'dark';
+    if (cfg.type === 'default') {
+      var lum = hexLuminance(themeBg());
+      return lum !== null ? lum < 0.35 : (mode === 'dark');
+    }
+    if (cfg.type === 'solid') {
+      var l = hexLuminance(cfg.color);
+      return l !== null ? l < 0.35 : (mode === 'dark');
+    }
+    if (cfg.type === 'gradient' && cfg.grad) {
+      var la = hexLuminance(cfg.grad.a), lb = hexLuminance(cfg.grad.b);
+      if (la !== null && lb !== null) return ((la + lb) / 2) < 0.35;
+    }
+    return mode === 'dark';
   }
 
   // ---- IndexedDB (one config object per mode, keyed by 'light' / 'dark') ----
@@ -183,6 +215,10 @@
     stopStars();
     clearBg();
     document.documentElement.setAttribute('data-bg-type', cfg.type);
+    document.documentElement.setAttribute(
+      'data-bg-luminance',
+      isBackdropDark(mode, cfg) ? 'dark' : 'light'
+    );
 
     if (cfg.type === 'default') {
       // Follows the browser theme color when one is on (common.js sets --bg),
@@ -419,9 +455,17 @@
   window.addEventListener('xplorer-theme-change', function () {
     applyBackground();
   });
+  if (typeof MutationObserver !== 'undefined') {
+    new MutationObserver(function () {
+      applyBackground();
+    }).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-browser-theme']
+    });
+  }
   if (window.matchMedia) {
     var mq = matchMedia('(prefers-color-scheme: dark)');
-    var onChange = function () { applyBackground(); };
+    var onChange = function () { setTimeout(applyBackground, 0); };
     if (mq.addEventListener) mq.addEventListener('change', onChange);
     else if (mq.addListener) mq.addListener(onChange);
   }
