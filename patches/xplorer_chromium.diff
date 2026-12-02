@@ -5313,10 +5313,8 @@ index fd63fdec82..4ccbb65bba 100644
                         : (is_dark_mode ? kLiquidGlassOpacityDarkMode
                                         : kLiquidGlassOpacityLightMode);
  
-+  // XPLORER: the margin around the page should read as frosted glass, not a
-+  // clear hole and not a solid bar. Dark mode looks crisp at 0.42; Light mode
-+  // needs a stronger milky frost (0.62) so dark windows/wallpapers behind the
-+  // browser never turn the glass charcoal underneath dark Light-mode text.
++  // XPLORER: frosted glass around the page. Dark mode looks crisp at 0.42;
++  // Light mode uses 0.62 so dark windows behind never turn the glass charcoal.
 +  if (is_vertical_tabs && opacity_value < 0.0) {
 +    opacity = is_dark_mode ? 0.42 : 0.62;
 +  }
