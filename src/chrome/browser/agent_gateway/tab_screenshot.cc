@@ -9,6 +9,7 @@
 #include "base/functional/bind.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "build/build_config.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -96,9 +97,14 @@ void CaptureViaCompositor(
              const content::CopyFromSurfaceResult& result) {
             hold.RunAndReset();
             if (!result.has_value() || result->bitmap.drawsNothing()) {
+#if BUILDFLAG(IS_MAC)
               ReplyError(std::move(cb),
                           "capture failed — grant Screen Recording to Xplor "
                           "in System Settings › Privacy & Security");
+#else
+              ReplyError(std::move(cb),
+                          "capture failed (compositor returned empty frame)");
+#endif
               return;
             }
             std::optional<std::vector<uint8_t>> png =

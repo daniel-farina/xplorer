@@ -109,7 +109,8 @@ void AgentSession::SendCommand(const std::string& method,
   if (!host_) {
     base::DictValue err;
     err.Set("error", "tab detached");
-    std::move(cb).Run(std::move(err));
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(cb), std::move(err)));
     return;
   }
   int id = next_id_++;
@@ -142,16 +143,21 @@ void AgentSession::DispatchProtocolMessage(content::DevToolsAgentHost* host,
       // a swallowed error makes a failed eval/click look like an empty success
       // (e.g. Click then reports "selector not found" when Runtime.evaluate
       // actually timed out / the context was gone).
+      base::DictValue reply;
       if (base::DictValue* error = parsed->FindDict("error")) {
         const std::string* msg = error->FindString("message");
-        base::DictValue err;
-        err.Set("error", msg && !msg->empty() ? *msg : "cdp command failed");
-        std::move(cb).Run(std::move(err));
+        reply.Set("error", msg && !msg->empty() ? *msg : "cdp command failed");
       } else if (base::DictValue* result = parsed->FindDict("result")) {
-        std::move(cb).Run(std::move(*result));
-      } else {
-        std::move(cb).Run(base::DictValue());
+        reply = std::move(*result);
       }
+      // Post the callback rather than running it synchronously inside
+      // DevToolsAgentHostClient::DispatchProtocolMessage: the gateway reply
+      // callback owns std::unique_ptr<AgentSession>, so running it inline
+      // calls ~AgentSession() -> host_->DetachClient(this) while
+      // DevToolsSession / InputHandler is still on the stack (UAF crash on
+      // Input.dispatchMouseEvent / Click / Type / Press).
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(cb), std::move(reply)));
     }
     return;
   }
@@ -278,18 +284,59 @@ void AgentSession::AXTree(ResultCallback cb) {
 }
 
 void AgentSession::Screenshot(ResultCallback cb) {
-  CaptureTabScreenshot(web_contents_.get(), std::move(cb));
+  // Try the fast native/compositor capture first; if a background or
+  // software-rendered tab returns an error/empty bitmap (common on Linux/Win
+  // hidden tabs), fall back to CDP Page.captureScreenshot which forces a
+  // compositor frame without stealing focus or needing OS screen permissions.
+  CaptureTabScreenshot(
+      web_contents_.get(),
+      base::BindOnce(
+          [](base::WeakPtr<AgentSession> self, ResultCallback done,
+             base::DictValue res) {
+            if (!res.FindString("error") || !self) {
+              std::move(done).Run(std::move(res));
+              return;
+            }
+            base::DictValue params;
+            params.Set("format", "png");
+            params.Set("fromSurface", true);
+            self->SendCommand(
+                "Page.captureScreenshot", std::move(params),
+                base::BindOnce(
+                    [](ResultCallback final_cb, base::DictValue orig_err,
+                       base::DictValue cdp_res) {
+                      if (cdp_res.FindString("data")) {
+                        std::move(final_cb).Run(std::move(cdp_res));
+                        return;
+                      }
+                      if (cdp_res.FindString("error")) {
+                        std::move(final_cb).Run(std::move(cdp_res));
+                        return;
+                      }
+                      std::move(final_cb).Run(std::move(orig_err));
+                    },
+                    std::move(done), std::move(res)));
+          },
+          weak_factory_.GetWeakPtr(), std::move(cb)));
 }
 
 void AgentSession::Click(const std::string& selector, ResultCallback cb) {
   // Resolve the selector in-page and dispatch a trusted click via CDP input
-  // events so it is indistinguishable from a user click.
+  // events so it is indistinguishable from a user click. Also record a one-shot
+  // capture probe so if Chromium drops CDP mouse input on a hidden background
+  // tab, we fall back to DOM focus()+click() without double-firing on visible
+  // tabs.
   Eval(std::string(kHLEnsure) + ";(() => { const e = document.querySelector(" +
            base::GetQuotedJSONString(selector) +
            "); if (!e) return null; e.scrollIntoView({block:'center'});"
            "const r = e.getBoundingClientRect();"
            "if (window.__xplorerHL) window.__xplorerHL(r.x,r.y,r.width,r.height,"
            "'click');"
+           "window.__xplorerClickTarget = e;"
+           "window.__xplorerClickHit = false;"
+           "const mark = () => { window.__xplorerClickHit = true; };"
+           "document.addEventListener('mousedown', mark, {capture:true, once:true});"
+           "document.addEventListener('click', mark, {capture:true, once:true});"
            "return JSON.stringify({x: r.x + r.width/2, y: r.y + r.height/2});"
            "})()",
        base::BindOnce(
@@ -319,29 +366,71 @@ void AgentSession::Click(const std::string& selector, ResultCallback cb) {
              press.Set("x", x);
              press.Set("y", y);
              press.Set("button", "left");
+             press.Set("buttons", 1);
              press.Set("clickCount", 1);
-             self->SendCommand("Input.dispatchMouseEvent", std::move(press),
-                               base::DoNothing());
-
-             base::DictValue release;
-             release.Set("type", "mouseReleased");
-             release.Set("x", x);
-             release.Set("y", y);
-             release.Set("button", "left");
-             release.Set("clickCount", 1);
              self->SendCommand(
-                 "Input.dispatchMouseEvent", std::move(release),
+                 "Input.dispatchMouseEvent", std::move(press),
                  base::BindOnce(
-                     [](ResultCallback done, base::DictValue res) {
-                       if (res.FindString("error")) {
-                         std::move(done).Run(std::move(res));
+                     [](base::WeakPtr<AgentSession> self_inner, double x,
+                        double y, ResultCallback done,
+                        base::DictValue press_res) {
+                       if (!self_inner) {
+                         base::DictValue err;
+                         err.Set("error", "tab detached");
+                         std::move(done).Run(std::move(err));
                          return;
                        }
-                       base::DictValue ok;
-                       ok.Set("clicked", true);
-                       std::move(done).Run(std::move(ok));
+                       if (press_res.FindString("error")) {
+                         std::move(done).Run(std::move(press_res));
+                         return;
+                       }
+                       base::DictValue release;
+                       release.Set("type", "mouseReleased");
+                       release.Set("x", x);
+                       release.Set("y", y);
+                       release.Set("button", "left");
+                       release.Set("buttons", 0);
+                       release.Set("clickCount", 1);
+                       self_inner->SendCommand(
+                           "Input.dispatchMouseEvent", std::move(release),
+                           base::BindOnce(
+                               [](base::WeakPtr<AgentSession> self_fb,
+                                  ResultCallback final_done,
+                                  base::DictValue res) {
+                                 if (res.FindString("error")) {
+                                   std::move(final_done).Run(std::move(res));
+                                   return;
+                                 }
+                                 if (!self_fb) {
+                                   base::DictValue ok;
+                                   ok.Set("clicked", true);
+                                   std::move(final_done).Run(std::move(ok));
+                                   return;
+                                 }
+                                 self_fb->Eval(
+                                     "(() => {"
+                                     "const hit = !!window.__xplorerClickHit;"
+                                     "const el = window.__xplorerClickTarget;"
+                                     "window.__xplorerClickTarget = null;"
+                                     "if (!hit && el && el.isConnected) {"
+                                     "  if (typeof el.focus === 'function') el.focus();"
+                                     "  if (typeof el.click === 'function') el.click();"
+                                     "  return 'fallback';"
+                                     "}"
+                                     "return 'trusted';"
+                                     "})()",
+                                     base::BindOnce(
+                                         [](ResultCallback done_cb,
+                                            base::DictValue) {
+                                           base::DictValue ok;
+                                           ok.Set("clicked", true);
+                                           std::move(done_cb).Run(std::move(ok));
+                                         },
+                                         std::move(final_done)));
+                               },
+                               self_inner, std::move(done)));
                      },
-                     std::move(cb)));
+                     self, x, y, std::move(cb)));
            },
            weak_factory_.GetWeakPtr(), std::move(cb)));
 }
@@ -388,27 +477,44 @@ void AgentSession::Press(const std::string& key, ResultCallback cb) {
   down.Set("nativeVirtualKeyCode", info->vk);
   down.Set("key", info->key);
   down.Set("code", info->code);
-  SendCommand("Input.dispatchKeyEvent", std::move(down), base::DoNothing());
-
-  base::DictValue up;
-  up.Set("type", "keyUp");
-  up.Set("windowsVirtualKeyCode", info->vk);
-  up.Set("nativeVirtualKeyCode", info->vk);
-  up.Set("key", info->key);
-  up.Set("code", info->code);
   SendCommand(
-      "Input.dispatchKeyEvent", std::move(up),
+      "Input.dispatchKeyEvent", std::move(down),
       base::BindOnce(
-          [](std::string key_name, ResultCallback done, base::DictValue res) {
-            if (res.FindString("error")) {
-              std::move(done).Run(std::move(res));
+          [](base::WeakPtr<AgentSession> self, KeyInfo key_info,
+             std::string key_name, ResultCallback done,
+             base::DictValue down_res) {
+            if (!self) {
+              base::DictValue err;
+              err.Set("error", "tab detached");
+              std::move(done).Run(std::move(err));
               return;
             }
-            base::DictValue ok;
-            ok.Set("pressed", std::move(key_name));
-            std::move(done).Run(std::move(ok));
+            if (down_res.FindString("error")) {
+              std::move(done).Run(std::move(down_res));
+              return;
+            }
+            base::DictValue up;
+            up.Set("type", "keyUp");
+            up.Set("windowsVirtualKeyCode", key_info.vk);
+            up.Set("nativeVirtualKeyCode", key_info.vk);
+            up.Set("key", key_info.key);
+            up.Set("code", key_info.code);
+            self->SendCommand(
+                "Input.dispatchKeyEvent", std::move(up),
+                base::BindOnce(
+                    [](std::string key_name, ResultCallback final_done,
+                       base::DictValue res) {
+                      if (res.FindString("error")) {
+                        std::move(final_done).Run(std::move(res));
+                        return;
+                      }
+                      base::DictValue ok;
+                      ok.Set("pressed", std::move(key_name));
+                      std::move(final_done).Run(std::move(ok));
+                    },
+                    std::move(key_name), std::move(done)));
           },
-          key, std::move(cb)));
+          weak_factory_.GetWeakPtr(), *info, key, std::move(cb)));
 }
 
 void AgentSession::Type(const std::string& selector,

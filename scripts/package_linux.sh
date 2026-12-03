@@ -25,7 +25,8 @@ set -eu
 
 XPLORER="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$XPLORER/../chromium/src/out/aether_linux}"
-VERSION="${2:-dev}"
+DEFAULT_VERSION="$(sed -n 's/^RELEASE_VERSION = "\([^"]*\)"/\1/p' "$XPLORER/patches/apply_integration.py" | head -n 1)"
+VERSION="${2:-${DEFAULT_VERSION:-dev}}"
 ARCH="${3:-x64}"
 
 CHROME="$OUT/chrome"
@@ -220,9 +221,9 @@ cat > "$ROOT/xplorer.desktop" <<DESKTOP
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Xplorer
+Name=Xplor
 GenericName=Web Browser
-Comment=Xplorer — a Grok-native Chromium browser
+Comment=Xplor — BYOAI Browser
 Exec=@@INSTALL_DIR@@/xplorer %U
 Icon=$DESKTOP_ICON
 Terminal=false
@@ -235,7 +236,7 @@ DESKTOP
 # --- install hint -----------------------------------------------------------
 # Quick note so users know how to wire the .desktop file and the SUID sandbox.
 cat > "$ROOT/README.txt" <<README
-Xplorer (portable Linux build, $ARCH, version $VERSION)
+Xplor (portable Linux build, $ARCH, version $VERSION)
 
 Run:
     ./xplorer

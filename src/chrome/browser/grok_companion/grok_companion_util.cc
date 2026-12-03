@@ -922,14 +922,44 @@ void MaybeShowOnboarding(BrowserWindowInterface* browser) {
   if (!model)
     return;
   const GURL welcome = GetWelcomeURL();
+  auto is_welcome_url = [&welcome](const GURL& u) {
+    return u.is_valid() && u.host() == welcome.host() &&
+           u.path() == welcome.path() &&
+           u.EffectiveIntPort() == welcome.EffectiveIntPort();
+  };
+  int reusable_blank_idx = -1;
   for (int i = 0; i < model->count(); ++i) {
     content::WebContents* contents = model->GetWebContentsAt(i);
     if (!contents)
       continue;
-    const GURL& url = contents->GetVisibleURL();
-    if (url.host() == welcome.host() && url.path() == welcome.path() &&
-        url.EffectiveIntPort() == welcome.EffectiveIntPort()) {
+    const GURL visible = contents->GetVisibleURL();
+    const GURL committed = contents->GetLastCommittedURL();
+    content::NavigationEntry* pending =
+        contents->GetController().GetPendingEntry();
+    const GURL pending_url = pending ? pending->GetURL() : GURL();
+    if (is_welcome_url(visible) || is_welcome_url(committed) ||
+        is_welcome_url(pending_url)) {
       model->ActivateTabAt(i);
+      return;
+    }
+    if (reusable_blank_idx < 0) {
+      const GURL& probe = !pending_url.is_empty()
+                              ? pending_url
+                              : (!visible.is_empty() ? visible : committed);
+      if (probe.is_empty() || probe.IsAboutBlank() ||
+          IsLegacyChromeNewTab(probe)) {
+        reusable_blank_idx = i;
+      }
+    }
+  }
+  if (reusable_blank_idx >= 0) {
+    content::WebContents* contents =
+        model->GetWebContentsAt(reusable_blank_idx);
+    if (contents) {
+      content::NavigationController::LoadURLParams load_params(welcome);
+      load_params.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
+      contents->GetController().LoadURLWithParams(load_params);
+      model->ActivateTabAt(reusable_blank_idx);
       return;
     }
   }
