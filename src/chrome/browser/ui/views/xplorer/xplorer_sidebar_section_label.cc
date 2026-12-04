@@ -7,6 +7,10 @@
 
 #include "build/build_config.h"
 #include "chrome/browser/grok_companion/grok_companion_util.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/themes/theme_service.h"
+#include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -56,12 +60,31 @@ void NoteSidebarSampleBounds(const gfx::Rect& screen_bounds) {
 }
 
 bool SidebarBackdropIsDark() {
-  if (ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
-      ui::NativeTheme::PreferredColorScheme::kDark) {
+  // Respect the browser's explicit theme choice (Settings / POST /theme)
+  // before falling back to OS-level NativeTheme, so Dark Mode on a Light OS
+  // (e.g. default Windows 11 / Ubuntu / Light macOS) uses crisp light ink,
+  // and Light Mode on a Dark OS uses dark ink.
+  bool has_explicit_scheme = false;
+  if (Profile* profile = ProfileManager::GetLastUsedProfileIfLoaded()) {
+    if (ThemeService* theme = ThemeServiceFactory::GetForProfile(profile)) {
+      switch (theme->GetBrowserColorScheme()) {
+        case ThemeService::BrowserColorScheme::kDark:
+          return true;
+        case ThemeService::BrowserColorScheme::kLight:
+          has_explicit_scheme = true;
+          break;
+        case ThemeService::BrowserColorScheme::kSystem:
+          break;
+      }
+    }
+  }
+  if (!has_explicit_scheme &&
+      ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+          ui::NativeTheme::PreferredColorScheme::kDark) {
     return true;
   }
   // Also flip to light ink if the user explicitly chose a dark Space/panel
-  // tint color while running macOS in Light Mode.
+  // tint color while running in Light Mode.
   std::string hex = grok_companion::GetActiveSpace().color;
   if (hex.empty()) {
     hex = grok_companion::GetThemeColor();

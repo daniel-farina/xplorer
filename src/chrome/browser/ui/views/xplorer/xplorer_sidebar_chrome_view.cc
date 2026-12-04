@@ -950,6 +950,12 @@ XplorerSidebarChromeView::XplorerSidebarChromeView(
 void XplorerSidebarChromeView::OnThemeChanged() {
   views::View::OnThemeChanged();
   ApplySidebarTone();
+  // Re-apply after child views finish their own OnThemeChanged() passes so
+  // child defaults never overwrite sidebar ink/pill contrast on Light<->Dark
+  // switches.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&XplorerSidebarChromeView::ApplySidebarTone,
+                                weak_factory_.GetWeakPtr()));
 }
 
 XplorerSidebarChromeView::~XplorerSidebarChromeView() {
